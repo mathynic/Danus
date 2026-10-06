@@ -1,8 +1,8 @@
-"""Offline tests for danus.execution.loop + __main__ (no real codex, no network).
+"""Offline tests for danus.execution.loop + __main__ (fake Pi, no network).
 
 Covers the round driver end-to-end without ever launching a real codex:
 
-  - ``run_round`` against a FIXED fake-codex stub script: a chosen exit code, a
+  - ``run_round`` against a fixed fake-Pi stub script: a chosen exit code, a
     hard-timeout (terminate → 124), and a missing binary (→ 127). These drive the
     real ``subprocess.Popen`` path in loop.py.
   - the ``main`` outer loop: stop-flag / deadline / max-rounds / consecutive-
@@ -28,6 +28,8 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+
+import pytest
 from pathlib import Path
 
 from danus.execution import layout as L
@@ -69,10 +71,10 @@ def _mk_worker(tmp: Path, name: str = "high") -> L.WorkerLayout:
     return wl
 
 
-def _write_fake_codex(tmp: Path, body: str) -> Path:
-    """Write an executable python fake-codex stub and return its path. The stub
+def _write_fake_pi(tmp: Path, body: str) -> Path:
+    """Write an executable Python fake-Pi stub and return its path. The stub
     ignores all the exec args and just does what ``body`` says."""
-    p = tmp / "fake_codex"
+    p = tmp / "fake_pi"
     p.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
     p.chmod(0o755)
     return p
@@ -80,23 +82,23 @@ def _write_fake_codex(tmp: Path, body: str) -> Path:
 
 # --- run_round: chosen exit code ------------------------------------------- #
 
-def test_run_round_returns_codex_rc(tmp: Path):
+def test_run_round_returns_pi_rc(tmp: Path):
     wl = _mk_worker(tmp)
-    fake = _write_fake_codex(tmp, "import sys\nsys.stdout.write('hello from codex\\n')\nsys.exit(3)\n")
+    fake = _write_fake_pi(tmp, "import sys\nsys.stdout.write('{\\\"type\\\":\\\"agent_start\\\"}\\n')\nsys.exit(3)\n")
     log = wl.dir / "round.log"
-    with _env(DANUS_CODEX_BIN=str(fake)):
+    with _env(DANUS_PI_BIN=str(fake)):
         rc = loop.run_round(wl, {"MODEL": "m", "REASONING_EFFORT": "high"},
                             "prompt", log, hard_timeout=30)
     assert rc == 3
-    assert "hello from codex" in log.read_text()
+    assert '"type":"agent_start"' in log.read_text()
     assert loop._Child.proc is None            # cleared in finally
 
 
 def test_run_round_success_rc0(tmp: Path):
     wl = _mk_worker(tmp)
-    fake = _write_fake_codex(tmp, "import sys\nsys.exit(0)\n")
+    fake = _write_fake_pi(tmp, "import sys\nsys.exit(0)\n")
     log = wl.dir / "round.log"
-    with _env(DANUS_CODEX_BIN=str(fake)):
+    with _env(DANUS_PI_BIN=str(fake)):
         rc = loop.run_round(wl, {"MODEL": "m", "REASONING_EFFORT": "high"},
                             "prompt", log, hard_timeout=0)   # 0 => no timeout (wait forever)
     assert rc == 0
@@ -107,13 +109,13 @@ def test_run_round_success_rc0(tmp: Path):
 def test_run_round_hard_timeout_terminates(tmp: Path):
     wl = _mk_worker(tmp)
     # sleeps far past the tiny hard_timeout; a plain terminate() ends it.
-    fake = _write_fake_codex(tmp, "import time\ntime.sleep(60)\n")
+    fake = _write_fake_pi(tmp, "import time\ntime.sleep(60)\n")
     log = wl.dir / "round.log"
-    with _env(DANUS_CODEX_BIN=str(fake)):
+    with _env(DANUS_PI_BIN=str(fake)):
         rc = loop.run_round(wl, {"MODEL": "m", "REASONING_EFFORT": "high"},
                             "prompt", log, hard_timeout=1)
     assert rc == 124
-    assert "hard-timeout after 1s" in log.read_text()
+    assert "hard-timeout after 1s" in log.with_suffix(".stderr.log").read_text()
     assert loop._Child.proc is None
 
 
@@ -121,13 +123,13 @@ def test_run_round_hard_timeout_terminates(tmp: Path):
 
 def test_run_round_missing_binary_returns_127(tmp: Path):
     wl = _mk_worker(tmp)
-    missing = tmp / "does_not_exist_codex"
+    missing = tmp / "does_not_exist_pi"
     log = wl.dir / "round.log"
-    with _env(DANUS_CODEX_BIN=str(missing)):
+    with _env(DANUS_PI_BIN=str(missing)):
         rc = loop.run_round(wl, {"MODEL": "m", "REASONING_EFFORT": "high"},
                             "prompt", log, hard_timeout=30)
     assert rc == 127
-    assert "codex binary not found" in log.read_text()
+    assert "pi binary not found" in log.with_suffix(".stderr.log").read_text()
 
 
 # --- run_round: unresponsive child → terminate times out → kill → 124 ------ #
@@ -147,7 +149,7 @@ def test_run_round_timeout_then_kill(tmp: Path):
         def wait(self, timeout=None):
             self._waits += 1
             # 1st wait = the hard-timeout expiry; 2nd wait = the 10s grace expiry.
-            raise subprocess.TimeoutExpired(cmd="codex", timeout=timeout)
+            raise subprocess.TimeoutExpired(cmd="pi", timeout=timeout)
 
         def terminate(self):
             self.terminated = True
@@ -159,7 +161,7 @@ def test_run_round_timeout_then_kill(tmp: Path):
     orig_popen = subprocess.Popen
     subprocess.Popen = lambda *a, **k: stub
     try:
-        with _env(DANUS_CODEX_BIN=str(tmp / "anything")):
+        with _env(DANUS_PI_BIN=str(tmp / "anything")):
             rc = loop.run_round(wl, {"MODEL": "m", "REASONING_EFFORT": "high"},
                                 "prompt", log, hard_timeout=1)
     finally:
@@ -258,7 +260,7 @@ def test_main_timeout_rc124_does_not_count_as_failure(tmp: Path):
 
 # --- main loop: codex missing (127) short-circuits ------------------------- #
 
-def test_main_codex_missing_127(tmp: Path):
+def test_main_pi_missing_127(tmp: Path):
     wl = _mk_worker(tmp)
     with _restore_sigterm(), _env(DANUS_ROUND_BEAT="0"):
         _patch_run_round(lambda *a, **k: 127)
@@ -268,7 +270,7 @@ def test_main_codex_missing_127(tmp: Path):
             _unpatch_run_round()
     assert rc == 127
     st = json.loads(wl.status.read_text())
-    assert st["state"] == "error" and st["error"] == "codex binary not found"
+    assert st["state"] == "error" and st["error"] == "pi binary not found"
 
 
 # --- main: bad worker dir → rc 2 ------------------------------------------- #
@@ -329,6 +331,48 @@ def test_write_status_corrupt_existing_recovers(tmp: Path):
 
 def test_parse_last_fact_id_missing_file(tmp: Path):
     assert loop._parse_last_fact_id(tmp / "no_such.log") is None   # OSError branch
+
+
+def test_parse_last_fact_id_only_successful_pi_fact_submit(tmp: Path):
+    log = tmp / "round.log"
+    events = [
+        {"type": "message_end", "message": {"content": [
+            {"type": "text", "text": 'arbitrary {"fact_id":"1111111111111111"}'},
+        ]}},
+        {"type": "tool_execution_end", "toolName": "fact_submit", "isError": True,
+         "result": {"content": [{"type": "text", "text": '{"fact_id":"2222222222222222"}'}]}},
+        {"type": "tool_execution_end", "toolName": "gm_add", "isError": False,
+         "result": {"fact_id": "3333333333333333"}},
+        {"type": "tool_execution_end", "toolName": "fact_submit", "isError": False,
+         "result": {"content": [{"type": "text",
+                                   "text": '{"accepted":true,"fact_id":"abcdef0123456789"}'}]}},
+    ]
+    log.write_text("startup diagnostic\n" + "\n".join(json.dumps(e) for e in events) + "\n")
+    assert loop._parse_last_fact_id(log) == "abcdef0123456789"
+
+
+def test_run_round_pins_worker_environment_and_separates_stderr(tmp: Path):
+    wl = _mk_worker(tmp)
+    body = (
+        "import json, os, sys\n"
+        "print(json.dumps({'type':'env','role':os.environ.get('DANUS_ROLE'),"
+        "'profile':os.environ.get('DANUS_EXECUTION_PROFILE'),"
+        "'project':os.environ.get('DANUS_PROJECT_DIR'),"
+        "'author':os.environ.get('DANUS_AUTHOR')}))\n"
+        "print('diagnostic-only', file=sys.stderr)\n"
+    )
+    fake = _write_fake_pi(tmp, body)
+    log = wl.dir / "round.log"
+    with _env(DANUS_PI_BIN=str(fake), DANUS_VERIFY_URL="http://verify"):
+        rc = loop.run_round(wl, {"MODEL": "local/qwen", "THINKING": "low",
+                                   "DANUS_AUTHOR": "worker-high"},
+                            "prompt", log, hard_timeout=30)
+    assert rc == 0
+    event = json.loads(log.read_text())
+    assert event == {"type": "env", "role": "worker", "profile": "worker_json",
+                     "project": str(wl.project_dir), "author": "worker-high"}
+    assert "diagnostic-only" not in log.read_text()
+    assert "diagnostic-only" in log.with_suffix(".stderr.log").read_text()
 
 
 # --- _cleanup_pid: only removes a .pid that points at us ------------------- #
@@ -450,22 +494,24 @@ def test_layout_defaults_and_empties(tmp: Path):
 
 # --- scaffold.symlink branches --------------------------------------------- #
 
-def test_symlink_skips_existing(tmp: Path):
+def test_symlink_reuses_matching_link(tmp: Path):
     target = tmp / "target"
     target.write_text("x")
     link = tmp / "link"
-    link.write_text("already here")            # link path exists → early return
+    link.symlink_to(target)
     scaffold.symlink(target, link)
-    assert link.read_text() == "already here"  # untouched
+    assert link.resolve() == target.resolve()
 
 
-def test_symlink_swallows_oserror(tmp: Path):
+def test_symlink_rejects_non_link_and_missing_target(tmp: Path):
     target = tmp / "target"
     target.write_text("x")
-    # a link path whose parent does not exist → os.symlink raises OSError, swallowed
-    link = tmp / "no_parent_dir" / "link"
-    scaffold.symlink(target, link)             # must not raise
-    assert not link.exists()
+    link = tmp / "link"
+    link.write_text("not a link")
+    with pytest.raises(RuntimeError, match="not a symlink"):
+        scaffold.symlink(target, link)
+    with pytest.raises(RuntimeError, match="target is missing"):
+        scaffold.symlink(tmp / "missing", tmp / "new-link")
 
 
 # --- runner ---------------------------------------------------------------- #
@@ -488,7 +534,7 @@ _NO_TMP = {test_kickoff_mentions_worker_and_project, test_dunder_main_usage_guar
 
 def main() -> None:
     tests = [
-        test_run_round_returns_codex_rc,
+        test_run_round_returns_pi_rc,
         test_run_round_success_rc0,
         test_run_round_hard_timeout_terminates,
         test_run_round_missing_binary_returns_127,
@@ -498,11 +544,13 @@ def main() -> None:
         test_main_max_rounds_cap,
         test_main_consecutive_failure_cap,
         test_main_timeout_rc124_does_not_count_as_failure,
-        test_main_codex_missing_127,
+        test_main_pi_missing_127,
         test_main_missing_worker_dir,
         test_main_sigterm_handler,
         test_write_status_corrupt_existing_recovers,
         test_parse_last_fact_id_missing_file,
+        test_parse_last_fact_id_only_successful_pi_fact_submit,
+        test_run_round_pins_worker_environment_and_separates_stderr,
         test_cleanup_pid_removes_own,
         test_cleanup_pid_keeps_foreign,
         test_cleanup_pid_swallows_oserror,
@@ -511,8 +559,8 @@ def main() -> None:
         test_dunder_main_dispatches,
         test_dunder_main_usage_guard,
         test_layout_defaults_and_empties,
-        test_symlink_skips_existing,
-        test_symlink_swallows_oserror,
+        test_symlink_reuses_matching_link,
+        test_symlink_rejects_non_link_and_missing_target,
     ]
     for t in tests:
         if t in _NO_TMP:

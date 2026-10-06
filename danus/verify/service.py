@@ -4,7 +4,7 @@
     GET  /health                    -> {status: "ok", pid: <int>}
 
 /verify runs the deterministic pre-checks (``prechecks.run_prechecks``) and, if
-they pass, cold-starts a fresh codex verifier (``launcher.run_codex_verification``)
+they pass, cold-starts a fresh Pi verifier (``launcher.run_verification``)
 whose verdict the gateway's ``fact_submit`` uses to decide whether a claim becomes
 a fact. The verifier is an LLM, NOT a formal proof assistant, with no human in the
 loop by default — see the verifier contract (``agents/contracts/verifier.md``).
@@ -18,7 +18,7 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from .launcher import _allocate_run_id, run_codex_verification
+from .launcher import _allocate_run_id, run_verification
 from .prechecks import run_prechecks
 
 
@@ -37,7 +37,13 @@ async def health() -> Dict[str, Any]:
     # `pid` self-identifies this instance: a health probe alone cannot tell OUR
     # verify from another deployment's verify holding the same port on a shared
     # host — callers match this pid against runtime/run/verify.pid to be sure.
-    return {"status": "ok", "pid": os.getpid()}
+    return {
+        "status": "ok",
+        "pid": os.getpid(),
+        "harness": "pi",
+        "model": os.environ.get("DANUS_PI_VERIFY_MODEL", ""),
+        "thinking": os.environ.get("DANUS_PI_VERIFY_THINKING", ""),
+    }
 
 
 @app.post("/verify")
@@ -46,5 +52,13 @@ def verify(request: VerifyRequest) -> Dict[str, Any]:
     if rejected is not None:
         status_code, detail = rejected
         raise HTTPException(status_code=status_code, detail=detail)
-    run_id = _allocate_run_id(request.statement)
-    return run_codex_verification(run_id=run_id, statement=request.statement, proof=request.proof)
+    try:
+        run_id = _allocate_run_id(request.statement)
+    except Exception as exc:
+        reason = " ".join(str(exc).split())[:300] or type(exc).__name__
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Could not allocate a verifier run ID: {reason}. "
+                    "Pi was not started and no verifier log is available."),
+        ) from exc
+    return run_verification(run_id=run_id, statement=request.statement, proof=request.proof)

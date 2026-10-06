@@ -1,6 +1,6 @@
 ---
 name: human-summary
-description: Write a human-readable mathematical progress report (compiled PDF) on a project for the operator / the mathematician who posed the problem. This is NOT `elaboration` (the internal strategy synthesis) and NOT the dashboard. Render from the fact graph's verified statements/proofs into a clean, self-contained report — precise problem statement, essential partial results with REAL proof sketches, the one major obstacle, a neutral approach timeline, and the single remaining lemma written out in full — then output a compiled PDF.
+description: Write a human-readable mathematical progress report (compiled PDF) on a project for the operator / the mathematician who posed the problem. This is NOT `elaboration` (dense input for the strategy consult) and NOT the dashboard. Render from the fact graph's verified statements/proofs into a clean, self-contained report — precise problem statement, essential partial results with REAL proof sketches, the one major obstacle, a neutral approach timeline, and the single remaining lemma written out in full — then output a compiled PDF.
 ---
 
 # Human-readable progress report
@@ -11,7 +11,7 @@ mathematician fluent in standard English math terminology who knows **nothing**
 about how the work was produced.
 
 You do **not** author the prose yourself and you do **not** read the fact files.
-The report is written by an **isolated report-writer codex** behind the
+The report is written by an **isolated report-writer Pi** behind the
 `human-summary` MCP tool, which is fed ONLY the verbatim problem statement and a
 **scrubbed, id-free bundle** of the project's verified results. That isolation is
 the structural guarantee that no internal identifier (`fact_id`, `author`,
@@ -29,7 +29,7 @@ summary_write(project="<project>")
 
 It assembles the writer prompt + `PROBLEM.md` + a scrubbed fact bundle
 (statement / proof / intuition bodies only — **all frontmatter stripped**, no fact
-ids, no author names, no machinery), drives an isolated codex, writes the result
+ids, no author names, no machinery), drives an isolated Pi, writes the result
 to `<project>/report/report.md`, and runs a **leak check** on the output. It
 returns a small dict:
 
@@ -39,13 +39,13 @@ returns a small dict:
 
 **Honesty gate — do not proceed unless `status == "ok"`:**
 
-- `status == "ok"` means: codex exited 0, produced a non-empty report, AND the
+- `status == "ok"` means: Pi exited 0, produced a non-empty report, AND the
   leak check found **zero** hits (`leak_findings == []`). Only then does
   `report.md` exist as a clean artifact.
 - `status != "ok"` (`error` / `timeout` / `leak`): **no clean `report.md` is
   written.** On a leak, the offending output is quarantined at `report.leaky.md`
   and `leak_findings` names what leaked — report this to the operator, do NOT
-  render or deliver it, and do NOT hand-fix and pass it off as clean. If codex
+  render or deliver it, and do NOT hand-fix and pass it off as clean. If Pi
   failed, surface `stderr_tail`.
 
 You never read the fact graph and never write the report prose; the tool owns
@@ -75,11 +75,13 @@ structurally impossible. As a belt-and-braces backstop before you deliver, you
 may still grep the rendered source:
 
 ```bash
-grep -E '[0-9a-f]{16}' <report.md>    # must return nothing (no fact_id / hash prefix)
+python -c 'from pathlib import Path; from danus.human_summary.server import leak_findings; import sys; hits = leak_findings(Path(sys.argv[1]).read_text()); print(hits); sys.exit(bool(hits))' <report.md>
 ```
 
-If this (or the tool's `leak_findings`) ever fires, treat the report as
-compromised: do not deliver it, and report the finding.
+This uses the same scanner as the tool: bare decimal mathematical values are
+not identifier leaks merely because they contain 16 digits. If it reports any
+findings (or the tool's `leak_findings` does), treat the report as compromised:
+do not deliver it, and report the finding.
 
 ## What the report is (locked spec, enforced in the writer prompt)
 
@@ -100,22 +102,22 @@ For reference — you do not enforce these, the isolated writer does:
    status & the single remaining lemma written out in full (boxed).
 6. **No numerical examples**; honest proven / conditional / conjecture marking.
 7. **No system / operational info** — reads as a clean standalone research report;
-   no fact counts, no `master_guidance`, no swarm/worker/verifier
+   no fact counts, no consult/`master_guidance`, no swarm/worker/verifier
    vocabulary, blank author, no run timestamps.
 
 ## How this differs from `elaboration`
 
 | | `elaboration` | `human-summary` |
 |---|---|---|
-| audience | the main agent (internal strategy) | a human mathematician |
+| audience | the strategy consult (a machine) | a human mathematician |
 | density | maximal, terse, status tables | readable prose + detailed proof sketches |
 | ids | cites `fact_id`s | **none** |
 | length | tight | as long as the math needs (multi-page is normal) |
 | output | a global-memory entry (kind `elaboration`) | a compiled **PDF** |
 
 Run `human-summary` **on demand** (the operator asks for a report) or periodically
-as an operator update — it is separate from the internal strategy cycle, and it
-never feeds internal strategy nor reads/writes global memory as truth. It is also **NOT
+as an operator update — it is separate from the strategy-consult cadence, and it
+never feeds the consult nor reads/writes global memory as truth. It is also **NOT
 `write-paper`**: no bibliography, no `external_refs`, no house style — a private
 progress report, not a publication artifact.
 

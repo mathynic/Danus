@@ -37,7 +37,7 @@ paper's workspace `<project>/paper/`:
 - `REVISION_LOG.md` — append-only history of revision rounds; each entry is the reviser's own
   round summary for that round, written by the tool.
 - `.runs/` — per-call diagnostic run logs (gitignored). Each `paper_*` tool call writes one
-  `<utc>-<tool>/log.md` capturing the full assembled prompt, codex's full stdout and stderr, the
+  `<utc>-<tool>/log.md` capturing the full assembled prompt, Pi's full stdout and stderr, the
   result, and the tool's decisions, and returns its path as `log_path` — for localizing a failure
   when a call comes back non-`ok`. Set `DANUS_WRITE_PAPER_RUN_LOG=0` to disable.
 
@@ -58,12 +58,12 @@ before a run can finish:
   engine (single static binary, downloads packages on demand) into `~/.local/bin`.
   The skill does not install LaTeX for you as part of bootstrap; it is a
   write-paper-only prerequisite.
-- **A codex backend.** The heavy LaTeX drafting, revision, and audit reasoning is delegated to a local
-  high-reasoning `codex`, driven by the `write-paper` MCP service (which delegates to
-  the shared `danus.authoring.driver`). Point it at
-  your backend with the `DANUS_CODEX_BIN` / `DANUS_WRITE_PAPER_MODEL` / `DANUS_WRITE_PAPER_EFFORT` environment
-  variables (the per-service model/effort fall back to the neutral `DANUS_MAIN_MODEL` /
-  `DANUS_MAIN_EFFORT`), or have a working `codex` on `PATH`.
+- **A Pi backend.** The authoring driver requires independent
+  `DANUS_PI_WRITE_PAPER_MODEL` / `DANUS_PI_WRITE_PAPER_THINKING` and
+  `DANUS_PI_REFERENCE_VERIFY_MODEL` / `DANUS_PI_REFERENCE_VERIFY_THINKING`.
+  The pinned `bin/pi` wrapper is resolved via `DANUS_PI_BIN`. There is no model
+  fallback from workers or legacy Codex settings.
+
 - **Network access**, for the reference **verifier** (`reference_verify`). Verifying bibliographic data
   (authors, title, venue, year, arXiv id) against the literature needs to reach the network. The
   reference chain is: the auditor tool flags offline (no tools/network); the verifier tool then
@@ -121,7 +121,7 @@ compilable paper on their own** — anchors only make the output sound more like
 This skill spans **two trees, split by reader**:
 
 ```
-.agents/skills/write-paper/        # MAIN-AGENT side — the main agent (codex) reads/runs this
+.agents/skills/write-paper/        # MAIN-AGENT side — the main agent (Pi) reads/runs this
   SKILL.md                       # the orchestration contract (the main agent reads this)
   README.md                      # this file (human-facing setup)
   driver/
@@ -132,7 +132,7 @@ This skill spans **two trees, split by reader**:
     PROJECT_BRIEF.md.template    # seeds <project>/paper/PROJECT_BRIEF.md on first use
     REVISION_LOG.md.template     # seeds <project>/paper/REVISION_LOG.md on first use
 
-agents/skills/write-paper/         # CODEX-facing side — embedded into the codex prompt by the
+agents/skills/write-paper/         # Pi-facing side — embedded into the Pi prompt by the
                                    # `write-paper` MCP (danus.write_paper); NOT read by Claude
   README.md                      # explains this half
   roles/
@@ -153,34 +153,33 @@ agents/skills/write-paper/         # CODEX-facing side — embedded into the cod
 ```
 
 The split is by **who reads the file**: the main agent reads `SKILL.md` and runs
-`driver/` + `templates/`; the paper codex never reads disk — the `write-paper` MCP
-embeds the codex-facing `roles/style/boilerplate` into its prompt. So the
-codex-facing half lives under `agents/` alongside the other codex agents (`worker`,
-`verify`), while the main-agent side lives under `.agents/skills/` (codex reads it directly).
+`driver/` + `templates/`; the paper Pi never reads disk — the `write-paper` MCP
+embeds the Pi-facing `roles/style/boilerplate` into its prompt. So the
+Pi-facing half lives under `agents/` alongside the other Pi agents (`worker`,
+`verify`). The main-agent half is a real directory under `.agents/skills`.
 
 ## Where it must live, and what it resolves at runtime
 
 This skill is not a standalone package: it ships **inside the enclosing project
 repository** and expects that repo's machinery to be present. Concretely,
 `seed_ledger.py` imports the repo's fact-graph reader (the installed `danus.core`
-package), the codex driving now lives in the installed `danus.authoring` package (the
-shared one-shot isolated codex driver, used by both `danus.write_paper` and
+package), the Pi driving now lives in the installed `danus.authoring` package (the
+shared one-shot isolated Pi driver, used by both `danus.write_paper` and
 `danus.human_summary`), driven by the `write-paper` MCP service (which reads
-`DANUS_WRITE_PAPER_MODEL` / `DANUS_WRITE_PAPER_EFFORT` — falling back to the neutral
-`DANUS_MAIN_MODEL` / `DANUS_MAIN_EFFORT` (with `DANUS_CODEX_MODEL` / `DANUS_CODEX_EFFORT`
-honored as back-compat aliases) — and `DANUS_CODEX_BIN`, and calls the repo's `bin/codex`
+`DANUS_PI_WRITE_PAPER_MODEL` / `DANUS_PI_WRITE_PAPER_THINKING` and
+`DANUS_PI_BIN` (independent required assignments, no worker-model fallback), and calls the repo's `bin/pi`
 wrapper), and the assembler reads the fixed role/style/boilerplate files from the
-**codex-facing** half (located via `DANUS_WRITE_PAPER_SKILL_DIR`, default
+**Pi-facing** half (located via `DANUS_WRITE_PAPER_SKILL_DIR`, default
 `<repo>/agents/skills/write-paper`). Lifted out on its own, these dependencies
 will not resolve; install it as part of the project.
 
 Install the two halves at `<repo>/.agents/skills/write-paper/` (main-agent side:
 `SKILL.md` + `driver/` + `templates/`) and `<repo>/agents/skills/write-paper/`
-(codex-facing side: `roles/` + `style/` + `boilerplate/` + `examples/`).
+(Pi-facing side: `roles/` + `style/` + `boilerplate/` + `examples/`).
 `seed_ledger.py` locates the enclosing repository by walking a fixed number of
 parents up from its own path
 (`.../.agents/skills/write-paper/driver/seed_ledger.py`), and `bin/write-paper-mcp`
-defaults `DANUS_WRITE_PAPER_SKILL_DIR` to the codex-facing half — so neither layout
+defaults `DANUS_WRITE_PAPER_SKILL_DIR` to the Pi-facing half — so neither layout
 is optional (or set `DANUS_WRITE_PAPER_SKILL_DIR` explicitly).
 
 The project to write about is passed in per run as `<project>`. From the expected location the skill
@@ -194,7 +193,7 @@ resolves, per project:
 and from the install location:
 
 - `seed_ledger.py` reads the project's fact graph through the repository's fact-graph reader;
-- the `write-paper` MCP service (`danus.write_paper`) finds the repository's `codex` wrapper, or falls back to `codex` on `PATH`;
+- the `write-paper` MCP service (`danus.write_paper`) finds the repository's `bin/pi` wrapper;
 - `latex_git_push.sh` reads its repository URL and token from a gitignored secrets file.
 
 The `style/`, `roles/`, `templates/`, and `boilerplate/` files are all read from the install location.

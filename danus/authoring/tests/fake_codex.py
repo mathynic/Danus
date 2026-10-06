@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for the ``codex`` CLI, for PLUMBING tests of danus.authoring.driver.
+"""A stand-in for Pi, retained under its historical fixture filename.
 
 The real driver runs ``codex exec ... -`` with the prompt on stdin and treats
 stdout as the artifact (the .tex, the report, or the auditor report). This stub
@@ -13,11 +13,12 @@ Behaviour (driven by markers in the stdin prompt, deterministic):
   - "[[FAKE:cwd]]"     -> print the process cwd on stdout (for the cwd test)
   - otherwise          -> echo a tiny fixed .tex on stdout, exit 0
 
-Point the driver at it with DANUS_CODEX_BIN=/abs/path/to/fake_codex.py . It
-accepts (and ignores) the real codex flags; the prompt arrives on stdin.
+Point the driver at it with DANUS_PI_BIN=/abs/path/to/fake_codex.py. It accepts
+(and ignores) the real Pi flags; the prompt arrives on stdin.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -36,6 +37,9 @@ _FIXED_TEX = (
 def main() -> int:
     prompt = sys.stdin.read()
 
+    if "[[FAKE:stderr]]" in prompt:
+        sys.stderr.write("fake_pi diagnostic: stdout must remain artifact-only\n")
+
     m = re.search(r"\[\[FAKE:exit=(\d+)\]\]", prompt)
     if m:
         sys.stderr.write("fake_codex: forced nonzero exit for the honesty path\n")
@@ -46,6 +50,14 @@ def main() -> int:
 
     if "[[FAKE:cwd]]" in prompt:
         sys.stdout.write(os.getcwd())
+        return 0
+
+    if "[[FAKE:inspect]]" in prompt:
+        sys.stdout.write(json.dumps({
+            "argv": sys.argv[1:],
+            "role": os.environ.get("DANUS_ROLE"),
+            "profile": os.environ.get("DANUS_EXECUTION_PROFILE"),
+        }))
         return 0
 
     # The default happy path: emit a tiny .tex, optionally carrying a GAP marker

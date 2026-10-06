@@ -1,8 +1,8 @@
 """Offline tests for danus.execution — layout + scaffolding (no codex, no network).
 
 Covers the pure-function layer: role parsing, the typed WorkerLayout, and what
-``do_new`` writes (dirs + AGENTS.md/skills symlinks + .codex/config.toml content +
-.role/TASK/.status). The loop's stop-condition behavior (which spawns the loop
+``do_new`` writes (dirs + AGENTS.md/skills symlinks + .role/TASK/.status). The
+loop's stop-condition behavior (which spawns the loop
 subprocess against a stubbed codex) is exercised in the orchestration test suite.
 
 Runs standalone (``python -m danus.execution.tests.test_execution``) and pytest.
@@ -48,7 +48,9 @@ def _project_env(tmp: Path):
     skills.mkdir(exist_ok=True)
     with _env(DANUS_AGENTS_ROOT=str(tmp / "agents"),
               DANUS_WORKER_CONTRACT=str(contract),
-              DANUS_WORKER_SKILLS=str(skills)):
+              DANUS_WORKER_SKILLS=str(skills),
+              DANUS_PI_HIGH_MODEL=None, DANUS_PI_HIGH_THINKING=None,
+              DANUS_PI_XHIGH_MODEL=None, DANUS_PI_XHIGH_THINKING=None):
         yield
 
 
@@ -108,15 +110,15 @@ def test_do_new_scaffolds_project(tmp: Path):
             # symlinks resolve to the (stub) contract + skills
             assert (wl.dir / "AGENTS.md").resolve() == L.worker_md().resolve()
             assert (wl.dir / ".agents" / "skills").resolve() == L.worker_skills_dir().resolve()
-            cfg = wl.codex_config.read_text()
-            assert 'DANUS_ROLE = "worker"' in cfg
-            assert 'args = ["-m", "danus.gateway"]' in cfg  # pinned MCP launch
-            assert "tool_timeout_sec = 3600" in cfg
-            assert f'DANUS_AUTHOR = "{w}"' in cfg and str(pdir) in cfg
+            assert not wl.codex_config.exists()
+            assert not (wl.dir / ".codex").exists()
             role = wl.role.read_text()
-            assert f"REASONING_EFFORT={eff}" in role and "MODEL=gpt-5.5" in role
+            assert f"THINKING={eff}" in role and "REASONING_EFFORT=" not in role
+            assert "MODEL=gpt-5.5" in role
             assert "(unassigned" in wl.task.read_text()
-            assert json.loads(wl.status.read_text())["state"] == "created"
+            status = json.loads(wl.status.read_text())
+            assert status["state"] == "created" and status["harness"] == "pi"
+            assert status["model"] == "gpt-5.5" and status["thinking"] == eff
 
 
 def test_do_new_refuses_existing(tmp: Path):
@@ -129,12 +131,47 @@ def test_do_new_refuses_existing(tmp: Path):
             pass
 
 
-def test_do_new_verify_url_from_env(tmp: Path):
+def test_do_new_per_role_model_alias_resolves_configured_role_model(tmp: Path):
+    with _project_env(tmp), _env(DANUS_PI_HIGH_MODEL="openai/gpt-6-luna"):
+        scaffold.do_new("P", roles="high:1", model="per-role")
+        wl = L.WorkerLayout(L.worker_dir("P", "high"))
+        assert "MODEL=openai/gpt-6-luna" in wl.role.read_text()
+        assert json.loads((L.project_dir("P") / "project.json").read_text())["model"] == "per-role"
+
+
+def test_upgrade_existing_worker_preserves_state_and_rollback(tmp: Path):
     with _project_env(tmp):
-        with _env(DANUS_VERIFY_URL="http://127.0.0.1:9999/verify"):
+        scaffold.do_new("Q", roles="xhigh:1")
+        wl = L.WorkerLayout(L.worker_dir("Q", "xhigh"))
+        wl.role.write_text("MODEL=legacy\nREASONING_EFFORT=xhigh\nROLE=xhigh\n")
+        wl.codex_config.parent.mkdir()
+        wl.codex_config.write_text("legacy rollback config\n")
+        local = wl.local_memory / "keep.md"
+        shared = wl.project_dir / "global_memory" / "keep.md"
+        fact = wl.project_dir / "fact_graph" / "keep.md"
+        for path, text in [(local, "local"), (shared, "shared"), (fact, "fact")]:
+            path.write_text(text)
+
+        result = scaffold.upgrade_target("Q")
+        assert result == [{"worker": "Q/xhigh", "role_updated": True,
+                           "legacy_codex_retained": True}]
+        assert "THINKING=xhigh" in wl.role.read_text()
+        assert wl.codex_config.read_text() == "legacy rollback config\n"
+        assert [local.read_text(), shared.read_text(), fact.read_text()] == ["local", "shared", "fact"]
+        assert scaffold.upgrade_target("Q")[0]["role_updated"] is False
+
+
+def test_do_new_fails_when_required_skills_are_missing(tmp: Path):
+    contract = tmp / "worker.md"
+    contract.write_text("contract")
+    with _env(DANUS_AGENTS_ROOT=str(tmp / "agents"),
+              DANUS_WORKER_CONTRACT=str(contract),
+              DANUS_WORKER_SKILLS=str(tmp / "missing-skills")):
+        try:
             scaffold.do_new("Q", roles="high:1")
-        cfg = L.WorkerLayout(L.worker_dir("Q", "high")).codex_config.read_text()
-        assert 'DANUS_VERIFY_URL = "http://127.0.0.1:9999/verify"' in cfg
+            assert False, "missing worker skills must fail visibly"
+        except RuntimeError as exc:
+            assert "required worker scaffold target is missing" in str(exc)
 
 
 # --- loop helpers (pure) --------------------------------------------------- #
@@ -142,8 +179,12 @@ def test_do_new_verify_url_from_env(tmp: Path):
 def test_parse_last_fact_id(tmp: Path):
     log = tmp / "round.log"
     log.write_text('noise\nfact_id=0123456789abcdef\nmore\n"fact_id": "fedcba9876543210"\n')
+    assert loop._parse_last_fact_id(log) is None  # arbitrary prose is never trusted
+    event = {"type": "tool_execution_end", "toolName": "fact_submit",
+             "isError": False, "result": {"fact_id": "fedcba9876543210"}}
+    log.write_text(json.dumps(event) + "\n")
     assert loop._parse_last_fact_id(log) == "fedcba9876543210"
-    log.write_text("no facts here, and DEADBEEF is not 16 hex lower\n")
+    log.write_text(json.dumps({**event, "isError": True}) + "\n")
     assert loop._parse_last_fact_id(log) is None
 
 
@@ -173,18 +214,21 @@ def test_write_status_atomic_and_stamps(tmp: Path):
 def test_read_role_defaults_and_overrides(tmp: Path):
     wl = L.WorkerLayout(tmp / "proj" / "workers" / "xhigh")
     wl.dir.mkdir(parents=True)
-    # no .role -> defaults (the neutral model unset → the built-in gpt-5.6-sol
-    # default)
-    with _env(DANUS_WORKER_MODEL=None, DANUS_MAIN_MODEL=None, DANUS_CODEX_MODEL=None):
+    # no .role -> defaults (the neutral DANUS_CODEX_MODEL unset → the built-in
+    # gpt-5.5 default)
+    with _env(DANUS_CODEX_MODEL=None):
         role = loop._read_role(wl)
-    assert role["MODEL"] == "gpt-5.6-sol" and role["ROLE"] == "high" and role["DANUS_AUTHOR"] == "xhigh"
+    assert role["MODEL"] == "gpt-5.5" and role["ROLE"] == "high" and role["DANUS_AUTHOR"] == "xhigh"
     # the neutral DANUS_CODEX_MODEL is the worker default when .role omits MODEL
-    with _env(DANUS_WORKER_MODEL=None, DANUS_MAIN_MODEL=None, DANUS_CODEX_MODEL="neutral-model"):
+    with _env(DANUS_CODEX_MODEL="neutral-model"):
         role = loop._read_role(wl)
     assert role["MODEL"] == "neutral-model"
     wl.role.write_text("# comment\nMODEL=gpt-x\nREASONING_EFFORT=xhigh\n\nROLE=xhigh\n")
     role = loop._read_role(wl)
-    assert role["MODEL"] == "gpt-x" and role["REASONING_EFFORT"] == "xhigh" and role["ROLE"] == "xhigh"
+    assert role["MODEL"] == "gpt-x" and role["THINKING"] == "xhigh"
+    assert role["REASONING_EFFORT"] == "xhigh" and role["ROLE"] == "xhigh"
+    wl.role.write_text("THINKING=low\nREASONING_EFFORT=xhigh\n")
+    assert loop._read_role(wl)["THINKING"] == "low"
 
 
 # --- runner ---------------------------------------------------------------- #
@@ -197,7 +241,9 @@ def main() -> None:
     for t in [test_parse_roles_default_roster, test_parse_roles_rejects_bad_specs,
               test_worker_layout_paths, test_resolve_and_target,
               test_do_new_scaffolds_project, test_do_new_refuses_existing,
-              test_do_new_verify_url_from_env, test_parse_last_fact_id,
+              test_do_new_per_role_model_alias_resolves_configured_role_model,
+              test_upgrade_existing_worker_preserves_state_and_rollback,
+              test_do_new_fails_when_required_skills_are_missing, test_parse_last_fact_id,
               test_deadline_passed, test_write_status_atomic_and_stamps,
               test_read_role_defaults_and_overrides]:
         if t in _NO_TMP:

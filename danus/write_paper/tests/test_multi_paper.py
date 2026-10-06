@@ -73,20 +73,20 @@ def _add_second_theorem(pdir: Path) -> str:
 
 @contextmanager
 def _fake_codex(stdout=""):
-    """Stub server.driver.run_codex; capture the prompts it was driven with."""
-    orig = server.driver.run_codex
+    """Stub server.driver.run_agent; capture the prompts it was driven with."""
+    orig = server.driver.run_agent
     calls = {"prompts": []}
 
-    def fake(prompt, *, model, effort, timeout=0, networked=False, gateway_role="verifier"):
+    def fake(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier"):
         calls["prompts"].append(prompt)
         return subprocess.CompletedProcess(args=["fake"], returncode=0,
                                            stdout=stdout, stderr="")
 
-    server.driver.run_codex = fake
+    server.driver.run_agent = fake
     try:
         yield calls
     finally:
-        server.driver.run_codex = orig
+        server.driver.run_agent = orig
 
 
 _CLEAN_TEX = (

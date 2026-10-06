@@ -14,6 +14,7 @@ coverage check so the graph stays readable.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -218,6 +219,70 @@ class FactGraph:
             if len(ranked) >= limit:
                 break
         return ranked
+
+    def search_routes(self, query: str, limit_per_route: Optional[int] = 30) -> List[Dict[str, object]]:
+        """Return the union of full-text, statement, and glossary-expanded BM25 routes.
+
+        Each record includes route-local rank and score. This method is additive:
+        ``search`` keeps its original semantics for callers that do not opt into
+        hybrid retrieval.
+        """
+        if limit_per_route is not None and limit_per_route < 1:
+            return []
+        fids = self.list()
+        if not fids:
+            return []
+        raws = [self.get_raw(fid) or "" for fid in fids]
+        statements = [statement_of(raw) for raw in raws]
+        statement_by_id = dict(zip(fids, statements))
+        route_hits: Dict[str, List[tuple[str, float, int]]] = {}
+
+        def rank(route: str, text_query: str, docs: List[str]) -> None:
+            scores = bm25.bm25_scores(text_query, [bm25.tokenize(doc) for doc in docs])
+            ordered = sorted(zip(fids, scores), key=lambda item: (-item[1], item[0]))
+            route_hits[route] = [(fid, score, index + 1)
+                                 for index, (fid, score) in enumerate(ordered[:limit_per_route])
+                                 if score > 0]
+
+        rank("full_text", query, raws)
+        rank("statement", query, statements)
+
+        # Expand with glossary entries that match the query. This route remains
+        # deterministic and local; glossary text is retrieval metadata only.
+        glossary = self.glossary()
+        glossary_docs = [f"{symbol} {definition}" for symbol, definition in sorted(glossary.items())]
+        glossary_scores = bm25.bm25_scores(query, [bm25.tokenize(doc) for doc in glossary_docs])
+        matched = sorted(
+            ((score, symbol, definition) for (symbol, definition), score in
+             zip(sorted(glossary.items()), glossary_scores) if score > 0),
+            key=lambda item: (-item[0], item[1]),
+        )[:8]
+        if matched:
+            expanded_query = " ".join([query] + [f"{symbol} {definition}" for _, symbol, definition in matched])
+            rank("glossary", expanded_query, statements)
+
+        union: Dict[str, Dict[str, object]] = {}
+        for route, hits in route_hits.items():
+            for fid, score, position in hits:
+                item = union.setdefault(fid, {
+                    "fact_id": fid,
+                    "statement": statement_by_id[fid],
+                    "route_ranks": {},
+                })
+                item["route_ranks"][route] = {"rank": position, "score": score}  # type: ignore[index]
+        return list(union.values())
+
+    def snapshot_hash(self) -> str:
+        """Hash the active fact corpus and glossary for stable continuation pages."""
+        digest = hashlib.sha256()
+        for fid in self.list():
+            digest.update(fid.encode("ascii", errors="ignore"))
+            digest.update(b"\0")
+            digest.update((self.get_raw(fid) or "").encode("utf-8"))
+            digest.update(b"\0")
+        if self.glossary_path.exists():
+            digest.update(self.glossary_path.read_bytes())
+        return digest.hexdigest()
 
     def predecessors(self, fact_id: str) -> List[str]:
         raw = self.get_raw(fact_id) or ""

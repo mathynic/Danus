@@ -74,6 +74,12 @@ class _FakeSpawn:
         return os.getpid()
 
 
+class _FakeSpawnWithCap(_FakeSpawn):
+    def __call__(self, wdir, max_rounds=None):
+        self.calls.append((Path(wdir), max_rounds))
+        return os.getpid()
+
+
 @contextmanager
 def _patch_spawn():
     fake = _FakeSpawn()
@@ -405,6 +411,37 @@ def test_do_start_project_wide_stagger(tmp: Path):
         assert {c.name for c in fake.calls} == {"high", "high2"}
 
 
+def test_do_start_passes_pilot_round_cap(tmp: Path):
+    fake = _FakeSpawnWithCap()
+    orig = cli.spawn_loop
+    cli.spawn_loop = fake
+    try:
+        with _project_env(tmp):
+            cli.do_new("P", roles="high:1")
+            assert cli.do_start("P/high", max_rounds=3)[0]["result"] == "started"
+            assert fake.calls == [(_wl("P", "high").dir, 3)]
+            try:
+                cli.do_start("P/high", max_rounds=0)
+                assert False, "non-positive pilot cap must be rejected"
+            except SystemExit as exc:
+                assert "positive" in str(exc)
+    finally:
+        cli.spawn_loop = orig
+
+
+def test_validate_requires_problem_assignment_and_resolved_model(tmp: Path):
+    with _project_env(tmp, DANUS_PI_HIGH_MODEL="openai/gpt-6-luna"):
+        cli.do_new("P", roles="high:1", model="per-role")
+        result = cli.do_validate("P")
+        assert not result["ok"]
+        assert any("PROBLEM.md" in error for error in result["errors"])
+        assert any("TASK.md" in error for error in result["errors"])
+        (L.project_dir("P") / "PROBLEM.md").write_text("Solve P.\n")
+        cli.do_assign("P/high", "prove the first lemma")
+        result = cli.do_validate("P")
+        assert result["ok"]
+
+
 # --------------------------------------------------------------------------- #
 # do_status / do_stop no-workers                                                #
 # --------------------------------------------------------------------------- #
@@ -638,7 +675,10 @@ def test_build_parser_all_verbs():
     a = p.parse_args(["finalize", "P", "fact_a", "fact_b"])
     assert a.cmd == "finalize" and a.project == "P" and a.fact_ids == ["fact_a", "fact_b"]
     assert p.parse_args(["finalize", "P"]).fact_ids == []      # suggestion mode
-    assert p.parse_args(["start", "P"]).cmd == "start"
+    assert p.parse_args(["upgrade", "P/high"]).target == "P/high"
+    start = p.parse_args(["start", "P", "--max-rounds", "3"])
+    assert start.cmd == "start" and start.max_rounds == 3
+    assert p.parse_args(["validate", "P", "--check-services"]).check_services is True
     assert p.parse_args(["status", "P", "--json"]).json is True
     assert p.parse_args(["stop", "P", "--force"]).force is True
     # subcommand is required
@@ -669,6 +709,16 @@ def test_main_new_then_list_text_and_json(tmp: Path):
         rc, out = _run_main(["list", "--json"])
         rows = json.loads(out)
         assert rc == 0 and rows[0]["project"] == "P" and rows[0]["workers"] == 2
+
+
+def test_main_upgrade_existing_worker(tmp: Path):
+    with _project_env(tmp), _patch_spawn():
+        _run_main(["new", "P", "--roles", "high:1"])
+        wl = L.WorkerLayout(L.worker_dir("P", "high"))
+        wl.role.write_text("MODEL=m\nREASONING_EFFORT=high\nROLE=high\n")
+        rc, out = _run_main(["upgrade", "P/high"])
+        assert rc == 0 and "P/high: role-updated" in out
+        assert "THINKING=high" in wl.role.read_text()
 
 
 def test_main_assign(tmp: Path):
@@ -758,7 +808,9 @@ def main() -> None:
         test_worker_status_stuck_label, test_worker_status_working_and_dead_labels,
         test_do_start_calls_spawn_with_worker_dir, test_do_start_locked_returns_locked,
         test_do_start_clears_stale_stop, test_do_start_no_workers_raises,
-        test_do_start_project_wide_stagger, test_do_status_no_workers_raises,
+        test_do_start_project_wide_stagger, test_do_start_passes_pilot_round_cap,
+        test_validate_requires_problem_assignment_and_resolved_model,
+        test_do_status_no_workers_raises,
         test_do_stop_no_workers_raises, test_stop_one_not_running_graceful,
         test_stop_one_not_running_force_cleans_pid, test_stop_one_graceful_touches_stop,
         test_stop_one_force_kills_a_real_child, test_do_list_bad_project_json,
@@ -766,7 +818,8 @@ def main() -> None:
         test_finalize_validates_and_writes, test_finalize_dedups_preserving_order,
         test_finalize_rejects_unknown_fact_id, test_finalize_rejects_unknown_project,
         test_finalize_suggestion_mode_writes_nothing, test_main_finalize_write_and_suggest,
-        test_main_new_then_list_text_and_json, test_main_assign,
+        test_main_new_then_list_text_and_json, test_main_upgrade_existing_worker,
+        test_main_assign,
         test_main_start_status_stop, test_main_stop_force_not_running,
         test_dunder_main_entrypoint,
     ]

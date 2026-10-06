@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Interactive Pi main agent; Pi asks before trusting project resources.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/../scripts/env.sh"
+: "${DANUS_PI_MAIN_MODEL:?Set DANUS_PI_MAIN_MODEL in config/pi.env}"
+: "${DANUS_PI_MAIN_THINKING:?Set DANUS_PI_MAIN_THINKING in config/pi.env}"
+case "$DANUS_PI_MAIN_THINKING" in
+  off|minimal|low|medium|high|xhigh|max) ;;
+  *) echo "Invalid DANUS_PI_MAIN_THINKING" >&2; exit 2 ;;
+esac
+export DANUS_ROLE=main DANUS_EXECUTION_PROFILE=main_interactive
+export DANUS_AUTHOR=main_agent
+unset DANUS_PROJECT_DIR
+cd "$DANUS_ROOT"
+# No --approve: the operator grants trust in Pi, or uses a saved decision.
+# Pi auto-discovers the extension and .agents/skills after project trust.
+exec "$DANUS_ROOT/bin/pi" --model "$DANUS_PI_MAIN_MODEL" --thinking "$DANUS_PI_MAIN_THINKING" "$@"

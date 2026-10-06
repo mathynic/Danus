@@ -4,10 +4,10 @@
 #
 #   source <repo>/scripts/env.sh
 #
-# Resolves all paths from config/codex.env + config/danus.env + runtime/
+# Resolves all paths from config/codex.env + config/pi.env + config/danus.env + runtime/
 # runtime.env, then exports sane defaults and puts bin/ + the provisioned node +
-# venv on PATH. The bin/ wrappers source this for you, so `danus` and `codex`
-# work without you sourcing it manually. Sourcing twice is harmless
+# venv on PATH. The bin/ wrappers source this for you, so `danus`, `consult`,
+# `codex` work without you sourcing it manually. Sourcing twice is harmless
 # (idempotent).
 # =============================================================================
 
@@ -20,41 +20,66 @@ if [ -f "$DANUS_ROOT/config/codex.env" ]; then
   set -a; . "$DANUS_ROOT/config/codex.env"; set +a
 fi
 
-# 1) user config (accounts / models / ports / toggles) — overrides the codex file
+# 1) Pi runtime/provider config (never contains OAuth credentials)
+if [ -f "$DANUS_ROOT/config/pi.env" ]; then
+  set -a; . "$DANUS_ROOT/config/pi.env"; set +a
+fi
+
+# 2) user config (accounts / models / ports / toggles) — overrides harness files
 if [ -f "$DANUS_ROOT/config/danus.env" ]; then
   set -a; . "$DANUS_ROOT/config/danus.env"; set +a
 fi
 
-# 2) machine-derived paths written by bootstrap.sh (node, codex.js, venv)
+# 3) machine-derived paths written by bootstrap.sh (node, harness CLIs, venv)
 if [ -f "$DANUS_ROOT/runtime/runtime.env" ]; then
   set -a; . "$DANUS_ROOT/runtime/runtime.env"; set +a
 fi
 
-# 3) defaults for anything still unset
+# 4) defaults for anything still unset
 export DANUS_RUNTIME="${DANUS_RUNTIME:-$DANUS_ROOT/runtime}"
 export DANUS_AGENTS_ROOT="${DANUS_AGENTS_ROOT:-$DANUS_RUNTIME/projects}"
 export VERIFIER_RESULTS_DIR="${VERIFIER_RESULTS_DIR:-$DANUS_RUNTIME/verify-runs}"
 export CODEX_HOME="${CODEX_HOME:-$DANUS_RUNTIME/codex-home}"
+export PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$DANUS_RUNTIME/pi-agent}"
+export PI_TELEMETRY="${PI_TELEMETRY:-0}"
+export DANUS_PI_VERSION="${DANUS_PI_VERSION:-1.0.4}"
+export DANUS_PI_NPM="${DANUS_PI_NPM:-$DANUS_RUNTIME/pi-npm}"
+export DANUS_PI_BIN="${DANUS_PI_BIN:-$DANUS_ROOT/bin/pi}"
+export DANUS_WEB_SEARCH_BACKEND="${DANUS_WEB_SEARCH_BACKEND:-codex_cli}"
+export DANUS_PI_QWEN_ENABLED="${DANUS_PI_QWEN_ENABLED:-0}"
+if [ "$DANUS_PI_QWEN_ENABLED" = "1" ]; then
+  export DANUS_PI_QWEN_PROVIDER="${DANUS_PI_QWEN_PROVIDER:-local-qwen}"
+  export DANUS_PI_QWEN_MODEL="${DANUS_PI_QWEN_MODEL:-qwen3.8-27b-ud-q4-k-xl}"
+  if [ -z "${DANUS_PI_QWEN_BASE_URL:-}" ]; then
+    _danus_qwen_host=127.0.0.1
+    # Windows localhost is not the Windows host from WSL's default NAT network.
+    # The default route is the host-side WSL virtual adapter address.
+    if uname -r 2>/dev/null | grep -qi microsoft && command -v ip >/dev/null 2>&1; then
+      _danus_wsl_gateway="$(ip route show default 2>/dev/null | awk 'NR==1 {print $3}')"
+      [ -n "$_danus_wsl_gateway" ] && _danus_qwen_host="$_danus_wsl_gateway"
+    fi
+    export DANUS_PI_QWEN_BASE_URL="http://${_danus_qwen_host}:8080/v1"
+    unset _danus_qwen_host _danus_wsl_gateway
+  fi
+else
+  unset DANUS_PI_QWEN_PROVIDER DANUS_PI_QWEN_MODEL DANUS_PI_QWEN_BASE_URL
+fi
 export VERIFY_PORT="${VERIFY_PORT:-8091}"
 export DASHBOARD_PORT="${DASHBOARD_PORT:-8099}"
 export DANUS_VERIFY_URL="${DANUS_VERIFY_URL:-http://127.0.0.1:${VERIFY_PORT}/verify}"
-export DANUS_MAIN_MODEL="${DANUS_MAIN_MODEL:-${DANUS_CODEX_MODEL:-${CODEX_API_MODEL:-gpt-5.6-sol}}}"   # neutral default model for every danus-spawned codex call (honors a set DANUS_CODEX_MODEL alias or the api backend model)
-export DANUS_MAIN_EFFORT="${DANUS_MAIN_EFFORT:-${DANUS_CODEX_EFFORT:-xhigh}}"   # neutral default reasoning effort (honors the DANUS_CODEX_EFFORT alias)
-export DANUS_WORKER_MODEL="${DANUS_WORKER_MODEL:-$DANUS_MAIN_MODEL}"   # worker-only model (defaults to the neutral model above)
-# back-compat: keep the old names populated for any shell consumer that still
-# expands them (Python resolves via the aliases in danus.codex regardless).
-export DANUS_CODEX_MODEL="$DANUS_MAIN_MODEL"
-export DANUS_CODEX_EFFORT="$DANUS_MAIN_EFFORT"
+export DANUS_CODEX_MODEL="${DANUS_CODEX_MODEL:-${CODEX_API_MODEL:-gpt-5.5}}"   # neutral default model for every codex call (defers to the api backend model)
+export DANUS_CODEX_EFFORT="${DANUS_CODEX_EFFORT:-xhigh}"   # neutral default reasoning effort
+export DANUS_CONSULT_TRANSPORT="${DANUS_CONSULT_TRANSPORT:-gpt_pro}"   # gpt_pro | claude_api | claude_code | off
 export DANUS_CHROME_BIN="${DANUS_CHROME_BIN:-}"        # headless Chrome/Chromium for human-summary PDF (empty = auto-detect)
 export CODEX_BACKEND="${CODEX_BACKEND:-api}"            # api (BYO key) | chatgpt (your login)
 
-# 4) PATH: bin wrappers first, then the provisioned node + venv (if bootstrapped)
+# 5) PATH: bin wrappers first, then the provisioned node + venv (if bootstrapped)
 _danus_path="$DANUS_ROOT/bin"
 [ -n "${DANUS_NODE_BIN:-}" ] && [ -d "$DANUS_NODE_BIN" ] && _danus_path="$_danus_path:$DANUS_NODE_BIN"
 [ -n "${DANUS_VENV:-}" ]     && [ -d "$DANUS_VENV/bin" ] && _danus_path="$_danus_path:$DANUS_VENV/bin"
 case ":$PATH:" in *":$_danus_path:"*) : ;; *) export PATH="$_danus_path:$PATH" ;; esac
 
-# 5) the python the engine runs on (venv if bootstrapped, else system python3)
+# 6) the python the engine runs on (venv if bootstrapped, else system python3)
 if [ -n "${DANUS_VENV:-}" ] && [ -x "$DANUS_VENV/bin/python" ]; then
   export DANUS_PY="$DANUS_VENV/bin/python"
 else
@@ -68,9 +93,11 @@ if [ "${DANUS_ENV_VERBOSE:-0}" = "1" ]; then
   echo "DANUS_AGENTS_ROOT=$DANUS_AGENTS_ROOT"
   echo "DANUS_VERIFY_URL=$DANUS_VERIFY_URL"
   echo "CODEX_HOME=$CODEX_HOME"
+  echo "PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR"
+  echo "consult transport=$DANUS_CONSULT_TRANSPORT"
 fi
 
-# 6) verify-service identity probe (shared by doctor.sh / services.sh).
+# 7) verify-service identity probe (shared by doctor.sh / services.sh).
 # A bare `/health` 200 does NOT prove the responder is OURS: on a shared host a
 # second Danus deployment can hold the same VERIFY_PORT, and its verifier would
 # answer our probe (a false "up" that silently routes fact_submit to the wrong

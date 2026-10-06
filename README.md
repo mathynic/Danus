@@ -8,16 +8,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-4c1" alt="Apache 2.0 license"></a>
 </p>
 
-> 🚀✨ **News:** This branch is the version that solved [YTD](https://arxiv.org/abs/2608.19301). 🎉
-
 Danus orchestrates mathematical reasoning agents with fact-graph memory. A main
 agent (codex) steers a swarm of autonomous codex workers that prove; a
 cold-start verifier is the sole authority on correctness: a result becomes real
 only once it passes. Verified results accumulate in a content-addressed fact
-graph — the system's only source of truth — and the main agent decomposes the
-problem and steers the swarm, reasoning itself (optionally via exploratory codex
-subagents). When you have the answer, Danus renders it into a human report or a
-publishable LaTeX paper.
+graph — the system's only source of truth — and a strategy loop (a strong
+reasoning model) decomposes the problem and steers the swarm. When you have the
+answer, Danus renders it into a human report or a publishable LaTeX paper.
 
 Danus builds on the worker–verifier core of our earlier system
 [Rethlas](https://github.com/frenzymath/Rethlas)
@@ -28,21 +25,6 @@ the system, six research-level case studies it resolved, and what we learned
 along the way.
 
 See `ARCHITECTURE.md` for the layered design and the map of every module.
-
-## Orchestrator options
-
-The workers and the verifier always run on **codex**. On **this branch the main
-agent (the orchestrator) also runs on codex**, so you install **nothing beyond
-codex** — no Claude Code. It reasons directly between rounds (optionally spawning
-exploratory codex subagents) and authors its own `master_guidance`; there is no
-external strategy-consult step. Runtime: `AGENTS.md` + `.codex/config.toml` +
-`.agents/skills/`.
-
-A separate [`main` branch](https://github.com/frenzymath/Danus/tree/main) runs the
-orchestrator on **Claude Code** instead (Fable as the orchestrator model, an
-external strategy consult, and a `CLAUDE.md` + `.mcp.json` + `.claude/skills/`
-runtime). It shares the same worker–verifier proof core. Use `main` if you
-specifically want the Claude Code orchestrator.
 
 ## How it works
 
@@ -94,13 +76,14 @@ danus/                 the engine (installable Python package)
   verify/              cold-start proof-verifier HTTP service (the sole write-gate)
   execution/           worker swarm: the autonomous per-worker round loop + scaffolding
   orchestration/       the `danus` CLI verbs (list/new/assign/start/status/stop)
+  strategy/            consult gateway (elaboration → strong model → master_guidance)
   integrations/        arXiv theorem search
   observability/       read-only dashboard
   authoring/           shared one-shot isolated-codex driver for the two renderers below
   write_paper/         write-paper MCP service (fact graph → publishable LaTeX paper)
   human_summary/       human-summary MCP service (fact graph → progress-report PDF)
 agents/                codex agent contracts (main/worker/verifier) + worker & verify skills
-.agents/skills/         main-agent skills: elaboration · human-summary · initialize · write-paper
+.agents/skills/         main-agent skills: elaboration · consult · human-summary · initialize · write-paper
 bin/ scripts/ config/  runtime layer (wrappers, bootstrap/services/doctor, env templates)
 docs/                  human docs: getting started · concepts · operating guide · security & trust · …
 examples/              unattended-ops examples + a toy project
@@ -128,10 +111,11 @@ bash scripts/services.sh up verify
 codex --dangerously-bypass-approvals-and-sandbox
 ```
 
-Everything runs on your own keys (BYO). Workers and the verifier run on your codex
-backend. The main agent steers by reasoning itself between rounds — optionally
-spawning exploratory codex subagents — and publishes its own periodic direction
-to the swarm as `master_guidance`.
+Everything runs on your own accounts. Workers and the verifier run through Pi.
+The strategy consult can use the configured Pi login (`pi`, tool-free and
+stateless), an OpenAI-compatible API (`gpt_pro`, paid), the Anthropic API
+(`claude_api`, per-token), Claude Code subscription access (`claude_code`), or
+`off` to disable it.
 
 **Notes**
 

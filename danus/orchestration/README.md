@@ -6,7 +6,7 @@ and calls into it. Run via `bin/danus`.
 
 ```
 danus/orchestration/
-  cli.py        the verbs: list / new / assign / finalize / start / status / stop
+  cli.py        the verbs: list / new / assign / finalize / start / validate / status / stop
   __main__.py   `python -m danus.orchestration` (what bin/danus execs)
   tests/{test_cli_verbs.py, test_orchestration.py}
 ```
@@ -16,10 +16,11 @@ danus/orchestration/
 | verb | does |
 |---|---|
 | `list [--json]` | projects + live worker counts + model |
-| `new <p> [--roles high:3,xhigh:4] [--model M]` | → `execution.scaffold.do_new` |
+| `new <p> [--roles high:3] [--model M]` | → `execution.scaffold.do_new` (omit `--model`, or use `per-role`, for configured role models) |
 | `assign <p>/<w> (--task/--file/--stdin)` | overwrite that worker's `TASK.md` |
 | `finalize <p> [<fact_id>…]` | record target(s) in `TARGET.md` (no id ⇒ suggest terminal facts); records only, does not stop workers |
-| `start <p>[/<w>]` | → `execution.scaffold.spawn_loop` (idempotent via `.pid.lock`) |
+| `start <p>[/<w>] [--max-rounds N]` | → `execution.scaffold.spawn_loop` (optional per-launch pilot cap; idempotent via `.pid.lock`) |
+| `validate <p> [--check-services]` | read-only supervised-run preflight |
 | `status <p>[/<w>] [--json]` | per-worker liveness + round + `stuck?` soft signal |
 | `stop <p>[/<w>] [--force]` | graceful `.stop` / `--force` `killpg` |
 

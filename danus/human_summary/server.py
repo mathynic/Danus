@@ -4,14 +4,14 @@ Wraps the isolated report writer behind a hard-coded MCP tool so the main agent
 gets a clean ``report.md`` **without ever authoring the prose itself and without
 ever reading the fact files**. The large bytes (the writer prompt + the scrubbed
 fact bundle) are assembled inside the tool (``assemble.py``) and never pass
-through the main agent's context, and the writer's codex runs isolated by
+through the main agent's context, and the writer's Pi process runs isolated by
 construction (``danus.authoring.driver`` — empty cwd + fully-embedded prompt).
 
-The structural fix this service is: the report author is an ISOLATED codex fed a
+The structural fix this service is: the report author is an isolated Pi agent fed a
 scrubbed, id-free bundle — it is impossible for it to receive ``fact_id`` /
 ``author`` / ``predecessors`` / other frontmatter or swarm/orchestration
 vocabulary, because ``assemble.py`` strips all of it. A regex LEAK CHECK on the
-codex output is the backstop: a report that still contains a hex id, an ``author:``
+Pi output is the backstop: a report that still contains a hex id, an ``author:``
 line, a ``fact_`` slug, or machinery terms is reported ``status != ok`` and is NOT
 kept.
 
@@ -22,9 +22,8 @@ findings; a nonzero exit, empty stdout, timeout, or any leak is not ``ok``.
 Config resolution (env read at CALL time):
   DANUS_AGENTS_ROOT / DANUS_PROJECT_DIR         which project to operate on
   DANUS_HUMAN_SUMMARY_SKILL_DIR                 the writer prompt (see assemble.py)
-  DANUS_CODEX_BIN                               codex binary
-  DANUS_HUMAN_SUMMARY_MODEL / DANUS_HUMAN_SUMMARY_EFFORT   per-service codex
-                      overrides; fall back to neutral DANUS_CODEX_MODEL / DANUS_CODEX_EFFORT
+  DANUS_PI_BIN                                  Pi binary
+  DANUS_PI_HUMAN_SUMMARY_MODEL / _THINKING      required service assignment
 """
 
 from __future__ import annotations
@@ -49,7 +48,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # The set forbids 'predecessors' / 'verifier' / 'worker' / 'global memory' — a
 # reader-facing report has no legitimate use for that swarm vocabulary.
 _LEAK_PATTERNS = [
-    (r"\b[0-9a-f]{16}\b", "16-hex id (fact_id / hash prefix)"),
+    # Bare decimal values are legitimate mathematics, not evidence of an id.
+    # Require a hex letter for bare tokens; still catch digit-only ids when
+    # explicitly labelled as pipeline metadata.
+    (r"\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}\b", "16-hex id (fact_id / hash prefix)"),
+    (r"(?i)\b(?:fact(?:_id|\s+id)?|hash(?:\s+prefix)?)\s*[:=#]?\s*[\"'`]?\b[0-9]{16}\b",
+     "16-hex id (explicitly labelled decimal token)"),
     (r"(?im)^\s*author:", "'author:' frontmatter line"),
     (r"(?i)\bpredecessors\b", "'predecessors' (frontmatter / DAG vocabulary)"),
     (r"(?i)\bfact_[a-z0-9_]+", "'fact_' slug / identifier"),
@@ -62,24 +66,31 @@ _LEAK_PATTERNS = [
 
 
 def _model() -> str:
-    """Per-service model override, else the neutral default:
-    DANUS_HUMAN_SUMMARY_MODEL -> DANUS_CODEX_MODEL -> the driver's built-in default."""
-    return os.environ.get("DANUS_HUMAN_SUMMARY_MODEL") or driver.default_model()
+    """Return the explicit Pi summary-writer assignment."""
+    value = os.environ.get("DANUS_PI_HUMAN_SUMMARY_MODEL", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_HUMAN_SUMMARY_MODEL is required")
+    return value
 
 
-def _effort() -> str:
-    """Per-service effort override, else the neutral default:
-    DANUS_HUMAN_SUMMARY_EFFORT -> DANUS_CODEX_EFFORT -> the driver's built-in default."""
-    return os.environ.get("DANUS_HUMAN_SUMMARY_EFFORT") or driver.default_effort()
+def _thinking() -> str:
+    """Return the explicit Pi summary-writer thinking level."""
+    value = os.environ.get("DANUS_PI_HUMAN_SUMMARY_THINKING", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_HUMAN_SUMMARY_THINKING is required")
+    return value
+
+
+_effort = _thinking  # compatibility for callers/tests using the legacy name
 
 
 def _drive(prompt: str) -> Dict[str, Any]:
-    """Run the codex driver once and classify the outcome honestly (see
+    """Run the Pi driver once and classify the outcome honestly (see
     ``authoring.common.classify_outcome``: ``ok`` needs a zero exit AND non-empty
     stdout; a nonzero exit, timeout, missing binary, or empty output is not
     ``ok``)."""
     try:
-        cp: Any = driver.run_codex(prompt, model=_model(), effort=_effort())
+        cp: Any = driver.run_agent(prompt, model=_model(), thinking=_thinking())
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         cp = e
     return classify_outcome(cp, artifact_noun="report")
@@ -117,7 +128,7 @@ def summary_write(project: Optional[str] = None, language: Optional[str] = None)
     ``<project>/report/report.md``. Assembles the report writer's prompt (the
     verbatim problem statement + a SCRUBBED, id-free bundle of the project's
     verified results — no fact ids, no author names, no machinery — all embedded,
-    nothing enters your context), drives an ISOLATED local codex, writes its
+    nothing enters your context), drives an isolated local Pi agent, writes its
     stdout, then runs a LEAK CHECK on the output.
 
     ``language`` sets the report's narrative language (math terminology stays
@@ -131,7 +142,7 @@ def summary_write(project: Optional[str] = None, language: Optional[str] = None)
     Returns ``{report_md_path, language, status, returncode, leak_findings,
     stderr_tail}``. **Honesty:** ``status="ok"`` only on a zero exit AND non-empty
     output AND zero ``leak_findings``. On any non-``ok`` status — including a leak —
-    the report is NOT kept as a clean artifact: on codex failure nothing is
+    the report is NOT kept as a clean artifact: on Pi failure nothing is
     written; on a leak the output is written to ``report.leaky.md`` (for
     inspection) and ``report.md`` is not produced."""
     pdir = resolve_project(project)

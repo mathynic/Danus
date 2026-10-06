@@ -1,4 +1,4 @@
-"""Deterministic pre-checks for the verify service — run BEFORE any codex call.
+"""Deterministic pre-checks for the verify service — run before any Pi call.
 
 Two layers, both purely ADDITIVE (they can only REJECT more, never ACCEPT more),
 each env-toggleable:

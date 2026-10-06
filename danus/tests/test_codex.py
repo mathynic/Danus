@@ -19,7 +19,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from danus import codex
+from danus import codex, harness
 
 
 @contextlib.contextmanager
@@ -45,9 +45,8 @@ def env(**kv):
 # never leaks into a precedence assertion.
 _ALL = dict(
     DANUS_CODEX_BIN=None, CODEX_BIN=None,
-    DANUS_MAIN_MODEL=None, DANUS_MAIN_EFFORT=None,
+    DANUS_PI_BIN=None,
     DANUS_CODEX_MODEL=None, DANUS_CODEX_EFFORT=None,
-    DANUS_WORKER_MODEL=None,
     DANUS_VERIFY_MODEL=None, DANUS_VERIFY_EFFORT=None,
     DANUS_WRITE_PAPER_MODEL=None, DANUS_WRITE_PAPER_EFFORT=None,
     DANUS_HUMAN_SUMMARY_MODEL=None, DANUS_HUMAN_SUMMARY_EFFORT=None,
@@ -59,6 +58,11 @@ _ALL = dict(
 def test_resolve_bin_prefers_danus_codex_bin_over_alias():
     with env(**{**_ALL, "DANUS_CODEX_BIN": "/x/primary", "CODEX_BIN": "/x/alias"}):
         assert codex.resolve_bin() == "/x/primary"
+
+
+def test_resolve_bin_supports_legacy_alias():
+    with env(**{**_ALL, "CODEX_BIN": "/x/alias"}):
+        assert harness.resolve_binary() == "/x/alias"
 
 
 def test_resolve_bin_falls_back_to_wrapper_then_which_then_bare():
@@ -98,16 +102,7 @@ def test_model_override_wins_then_neutral_then_default():
     with env(**{**_ALL, "DANUS_CODEX_MODEL": "neutral-m"}):
         assert codex.model("DANUS_VERIFY_MODEL") == "neutral-m"
     with env(**_ALL):
-        assert codex.model("DANUS_VERIFY_MODEL") == codex.DEFAULT_MODEL == "gpt-5.6-sol"
-
-
-def test_model_main_wins_over_codex_alias():
-    # DANUS_MAIN_MODEL is the primary neutral name; DANUS_CODEX_MODEL is the
-    # back-compat alias used only when DANUS_MAIN_MODEL is unset.
-    with env(**{**_ALL, "DANUS_MAIN_MODEL": "main-m", "DANUS_CODEX_MODEL": "legacy-m"}):
-        assert codex.model() == "main-m"
-    with env(**{**_ALL, "DANUS_CODEX_MODEL": "legacy-m"}):
-        assert codex.model() == "legacy-m"
+        assert codex.model("DANUS_VERIFY_MODEL") == codex.DEFAULT_MODEL == "gpt-5.5"
 
 
 def test_effort_override_wins_then_neutral_then_default():
@@ -168,67 +163,39 @@ def test_exec_cmd_empty_tail():
     assert cmd == ["codex", "exec", "--model", "m", "--config", 'model_reasoning_effort="e"']
 
 
-# --- per-project worker API override (opt-in, fail-closed) ------------------ #
-
-_PW = {
-    "DANUS_PROJECT_PROJ17_WORKER_API_PROVIDER": None,
-    "DANUS_PROJECT_PROJ17_WORKER_API_BASE_URL": None,
-    "DANUS_PROJECT_PROJ17_WORKER_API_VERSION": None,
-    "DANUS_PROJECT_PROJ17_WORKER_API_KEY": None,
-}
-_PW_FULL = {
-    "DANUS_PROJECT_PROJ17_WORKER_API_PROVIDER": "azure",
-    "DANUS_PROJECT_PROJ17_WORKER_API_BASE_URL": "https://YOUR_RESOURCE.cognitiveservices.azure.com/openai",
-    "DANUS_PROJECT_PROJ17_WORKER_API_VERSION": "2025-04-01-preview",
-    "DANUS_PROJECT_PROJ17_WORKER_API_KEY": "secret-key",
-}
-
-
-def test_project_worker_api_unset_is_noop():
-    # No DANUS_PROJECT_* set → no profile, no extra argv, no injected key. This is
-    # the existing-user path; it must be byte-identical to before the feature.
-    with env(**_PW):
-        assert codex.project_worker_api("Proj17") is None
-        assert codex.project_worker_config_args("Proj17") == []
-        assert "DANUS_PROJECT_WORKER_API_KEY" not in codex.subprocess_env(
-            "/x/bin/codex", worker_project="Proj17")
+def test_pi_worker_command_is_fresh_json_and_explicit_extension():
+    cmd = harness.build_command(
+        harness.WORKER_JSON,
+        backend=harness.PI,
+        binary="/x/pi",
+        model="local/qwen",
+        thinking="low",
+        workdir="/worker",
+        prompt="continue",
+        extension="/repo/danus-tools/index.ts",
+        web_extension="/repo/web-search/index.ts",
+    )
+    assert cmd == [
+        "/x/pi", "--mode", "json", "--print", "--no-session", "--approve",
+        "--no-extensions", "--extension", "/repo/danus-tools/index.ts",
+        "--extension", "/repo/web-search/index.ts",
+        "--model", "local/qwen", "--thinking", "low", "continue",
+    ]
 
 
-def test_project_worker_api_full_profile_and_injection():
-    with env(**_PW_FULL):
-        p = codex.project_worker_api("Proj17")
-        assert p is not None and p.provider == "azure" and p.api_key == "secret-key"
-        args = codex.project_worker_config_args("Proj17")
-        assert args[:2] == ["--config", 'model_provider="danus_project_worker"']
-        assert any("model_providers.danus_project_worker=" in a for a in args)
-        # the secret enters only via the neutral child env name, never argv
-        assert not any("secret-key" in a for a in args)
-        env_out = codex.subprocess_env("/x/bin/codex", worker_project="Proj17")
-        assert env_out["DANUS_PROJECT_WORKER_API_KEY"] == "secret-key"
-
-
-def test_project_worker_api_partial_fails_closed():
-    partial = {**_PW_FULL, "DANUS_PROJECT_PROJ17_WORKER_API_KEY": None}
-    with env(**partial):
-        try:
-            codex.project_worker_api("Proj17")
-            assert False, "partial profile must raise"
-        except ValueError:
-            pass
-
-
-def test_project_worker_api_rejects_non_azure():
-    with env(**{**_PW_FULL, "DANUS_PROJECT_PROJ17_WORKER_API_PROVIDER": "openai"}):
-        try:
-            codex.project_worker_api("Proj17")
-            assert False, "non-azure provider must raise"
-        except ValueError:
-            pass
+def test_pi_binary_override_and_profile_gate():
+    with env(**{**_ALL, "DANUS_PI_BIN": "/x/pi"}):
+        assert harness.resolve_binary(harness.PI) == "/x/pi"
+    command = harness.build_command(
+        harness.AUTHOR_OFFLINE_TEXT, backend=harness.PI, binary="/x/pi",
+        model="m", thinking="low")
+    assert "--no-tools" in command and "--no-context-files" in command
 
 
 def main() -> None:
     tests = [
         test_resolve_bin_prefers_danus_codex_bin_over_alias,
+        test_resolve_bin_supports_legacy_alias,
         test_resolve_bin_falls_back_to_wrapper_then_which_then_bare,
         test_resolve_bin_bare_when_nothing_available,
         test_model_override_wins_then_neutral_then_default,
@@ -239,11 +206,8 @@ def main() -> None:
         test_subprocess_env_idempotent_when_dir_already_on_path,
         test_exec_cmd_shape_quoted_effort_and_verbatim_tail,
         test_exec_cmd_empty_tail,
-        test_model_main_wins_over_codex_alias,
-        test_project_worker_api_unset_is_noop,
-        test_project_worker_api_full_profile_and_injection,
-        test_project_worker_api_partial_fails_closed,
-        test_project_worker_api_rejects_non_azure,
+        test_pi_worker_command_is_fresh_json_and_explicit_extension,
+        test_pi_binary_override_and_profile_gate,
     ]
     for t in tests:
         t()

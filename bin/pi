@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Repo-pinned Pi CLI. Works from any current directory.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/../scripts/env.sh"
+
+PI_JS="${DANUS_PI_JS:-$DANUS_PI_NPM/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js}"
+NODE="${DANUS_NODE:-$(command -v node || true)}"
+[ -n "$NODE" ] && [ -x "$NODE" ] \
+  || { echo "Pi requires Node; run: bash $DANUS_ROOT/scripts/bootstrap.sh" >&2; exit 127; }
+[ -f "$PI_JS" ] \
+  || { echo "Pinned Pi CLI is missing; run: bash $DANUS_ROOT/scripts/bootstrap.sh" >&2; exit 127; }
+
+exec "$NODE" "$PI_JS" "$@"

@@ -25,17 +25,19 @@ glossary-coverage check, calls the verifier, and writes the fact to the fact gra
   partial result as a building block is the single biggest correctness risk.** When
   in doubt, submit.
 
-Choose a substantive mathematical boundary, not the smallest checkable line.
-Routine calculations, substitutions, and bookkeeping identities should normally
-remain internal steps in the proof of a deeper fact. The submitted fact should
-state one mathematically significant conclusion; depth must not be simulated by
-bundling several shallow or unrelated claims. Split supporting claims only when
-they have independent downstream uses, separate proof obligations, or need
-isolated verifier repair.
-
 Do **not** build on an unverified finding from global memory. A `conclusion` /
 `example` / `counterexample` there is awareness, not a brick — re-derive it as a
 self-contained statement+proof and submit it before relying on it.
+
+## Computational evidence
+
+When a claim is checkable by a program, perform the check with an available
+local tool such as Python, MSVC, or another appropriate executable before
+submitting it. Record the exact command or source, inputs and search bound,
+tool/version when available, exit status, and relevant output in the proof or
+evidence. A bounded computation proves only the stated bounded result; it does
+not replace a proof of an unrestricted theorem. Do not rely on hand-computed
+examples when a deterministic check is available.
 
 ## Before you submit — write an "ugly-proof" fact
 
@@ -75,25 +77,37 @@ Concretely, before you submit:
 Call `fact_submit(statement, proof, predecessors=[...], glossary_introduces={...})`.
 Read the result:
 
-- `accepted: true, fact_id` — the fact is written. **Cite `fact_id`** downstream.
-- `accepted: false, repair_hints` (+ `undefined_symbols`) — revise: resolve
-  critical errors first, then all remaining gaps; do not assume the fix is local —
-  change strategy or backtrack if needed; then resubmit. Treat any `wrong` verdict,
-  any critical error, or any gap as failure.
-- `verdict: "error"` — the verify service was unavailable; retry.
-- `accepted: true, write_error` (e.g. a predecessor was revoked) — the fact was not
-  written; re-prove or avoid that predecessor.
+- `verdict: "correct", accepted: true` — the proof passed. Check `fact_written`;
+  when it is true, **cite `fact_id`** downstream.
+- `verdict: "wrong", accepted: false, proof_rejected: true` — and only this case
+  is a mathematical rejection. Revise from `repair_hints` (+
+  `undefined_symbols`): resolve critical errors first, then all remaining gaps;
+  do not assume the fix is local—change strategy or backtrack if needed—then
+  resubmit.
+- `verdict: "error", accepted: null, mathematical_verdict: null,
+  submission_status: "not_evaluated"` — no mathematical decision was made. Do
+  not treat the statement or proof as wrong, do not revise it from this response,
+  and do not report it as a rejected proof. Follow `next_action`, report the
+  operational/configuration/output error, and retry the unchanged submission only
+  after the issue is resolved.
+- `verdict: "correct", accepted: true, write_error` — the proof passed but
+  persistence had a problem. Do not re-prove because of that non-mathematical
+  failure; inspect `fact_written`, `fact_id`, and `fact_write_status`, then report
+  the write error.
 
-Every outcome is auto-logged to global memory (kind `verification`), so the
-feedback is shared — `gm_search` it to learn from others' rejections.
+Every completed mathematical verdict is auto-logged to global memory (kind
+`verification`), so the feedback is shared—`gm_search` it to learn from genuine
+rejections. A `verdict: "error"` is not logged as a rejection because no verdict
+exists.
 
 ## The verifier is the only correctness authority
 
 If your own reasoning, the main agent's `master_guidance`, or any other LLM calls
-a result correct but `fact_submit` rejects it, the verifier wins. Always. Note the
-disagreement (a `dead_end` finding) and treat the "looks correct" opinion as the
-unreliable signal it was. A non-verifier opinion (including `master_guidance`) is
-for ideas and directions, never for correctness.
+a result correct but `fact_submit` returns `verdict: "wrong"`, the verifier wins.
+Always. Note the disagreement (a `dead_end` finding) and treat the "looks correct"
+opinion as the unreliable signal it was. A `verdict: "error"` is not a rejection
+and carries no such mathematical information. A non-verifier opinion (including
+`master_guidance`) is for ideas and directions, never for correctness.
 
 ## Tools
 

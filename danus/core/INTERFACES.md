@@ -50,14 +50,14 @@ it reads/writes/greps:
 ## The interfaces we DO need
 
 Minimal set. Form = **MCP** — one stdio MCP server (`danus/gateway/`, a thin
-wrapper over `danus/core/`) exposing the 4 data-structure tools **+
+wrapper over `danus/core/`) exposing the 6 data-structure tools **+
 `search_arxiv_theorems`** (one external integration — Matlas arXiv theorem search,
 returning *verbatim* statements; `danus/integrations/matlas.py`, not a
 data-structure interface but the LLM still can't do it itself). codex
 consumes MCP natively; `DANUS_ROLE`
 selects the per-agent tool subset (worker:
-`gm_add`/`gm_search`/`fact_submit`/`fact_search`/`search_arxiv_theorems`; main:
-`gm_add`/`gm_search`/`fact_search`/`fact_revoke`/`search_arxiv_theorems`; verifier:
+`gm_add`/`gm_search`/`fact_submit`/`fact_search`/`fact_open`/`search_arxiv_theorems`; main:
+`gm_add`/`gm_search`/`fact_search`/`fact_open`/`fact_revoke`/`search_arxiv_theorems`; verifier:
 `search_arxiv_theorems` only — stateless, reads the fact graph as files).
 Install: `danus/gateway/INSTALL.md`.
 
@@ -79,16 +79,22 @@ Install: `danus/gateway/INSTALL.md`.
      verifier itself stays stateless — `fact_submit` (the worker's tool) does this
      write.
   - in: `problem_id, author, statement, proof, predecessors[], glossary_introduces{}` (+ optional `intuition`, `source_id`, `external_refs[]` — structured bibliography for cited external results, metadata only, not in the `fact_id`)
-  - out: `{accepted, fact_id}` · `{accepted: false, repair_hints, undefined_symbols}` ·
-    `{accepted: false, verdict: "error"}` (verify service down — retry) ·
-    `{accepted: true, fact_id: null, write_error}` (verified but a predecessor was revoked)
+  - out: `{accepted: true, verdict: "correct", fact_id, fact_written}` ·
+    `{accepted: false, verdict: "wrong", proof_rejected: true, repair_hints,
+    undefined_symbols}` · `{accepted: null, verdict: "error",
+    mathematical_verdict: null, submission_status: "not_evaluated",
+    proof_rejected: false}` (no mathematical verdict; do not revise the proof) ·
+    `{accepted: true, verdict: "correct", fact_id: null, write_error}` (verified
+    but persistence failed)
   - **Guarantee:** once a verdict exists (accept / reject / accept-but-write-failed)
     the outcome is **always** logged (step 4) before returning — a verdict is never
     stored by nobody. The verifier is stateless; `fact_submit` (the worker's tool)
     is what persists, so the write must not be skippable by a later failure (it
     runs after the fact write, with the fact write wrapped). A verify-service error
-    yields no verdict, so nothing is stored and the worker retries.
-  - the worker's verify-and-repair loop is just: submit → fix from hints → submit …
+    yields no verdict, so nothing is stored and the worker retries the unchanged
+    submission after the operational issue is resolved.
+  - the worker enters the repair loop only for `verdict: "wrong"`:
+    submit → fix from hints → submit …
 - **`fact_search <query> [--limit N]`** — BM25 over the verified fact bodies
   (statement + proof + glossary). The **derived fact index**, rebuilt **on demand**
   from `facts/*.md` — *not* a persisted board (so no double-write drift; the fact
@@ -98,6 +104,10 @@ Install: `danus/gateway/INSTALL.md`.
   ("which verified facts bear on my subgoal?"). Returns `{fact_id, score,
   statement}`; the agent reads the full proof from the fact file on a hit. This is
   the read view over verified facts (novelty + citation lookup).
+- **`fact_open <fact_id> [search_id]`** — exact read-back of an active fact's
+  stored markdown. In projects explicitly using progressive hybrid retrieval,
+  opening a surfaced fact through this tool records an opt-in usage event. Direct
+  file reads remain valid but cannot be counted as opens.
 - **`danus fact revoke <fact_id> --reason ...`** — cascade revoke (walk
   descendants, move to `_revoked/`, log). Multi-file integrity ⇒ code. Low
   frequency (operator / main agent).
@@ -125,7 +135,8 @@ Install: `danus/gateway/INSTALL.md`.
 facts enter only via `fact submit`, and the read view is the on-demand
 `fact_search` index, never an appended board) · `submit_blueprint_candidate`
 (folded into `fact submit`) · the `swarm_*`, `ask_human`, `read_directives`,
-`shell_run` tools (out of scope here — control / human / runtime). (Reading and novelty judgment over verified facts are covered by the
+`consult_*`, `shell_run` tools (out of scope here — control / human / consult /
+runtime). (Reading and novelty judgment over verified facts are covered by the
 single derived read view `fact_search` above.)
 
 ## Summary — the whole interface surface
@@ -134,12 +145,13 @@ single derived read view `fact_search` above.)
 MCP tools (danus/gateway/server.py):
   fact_submit   # glossary-coverage check + verify + write a fact (the gate); returns fact_id or repair hints
   fact_search   # BM25 read view over verified facts (derived index, on demand) — novelty + citation lookup
+  fact_open     # exact active-fact read-back; opt-in retrieval-open telemetry
   fact_revoke   # cascade revoke
   gm_add        # schema-enforced write of a finding (kind / evidence rule / optional glossary)
   gm_search     # BM25 over global memory
 ```
 
-Five data-structure tools (+ `search_arxiv_theorems`). Everything else — local
+Six data-structure tools (+ `search_arxiv_theorems`). Everything else — local
 memory, novelty *judgment* — is the agent reading/writing files, guided by prose.
 The server is a thin wrapper: `fact_submit` = `FactGraph.undefined_symbols` + the
 verify call + `FactGraph.add`; `fact_search` = BM25 over the fact files (the

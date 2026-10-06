@@ -1,6 +1,6 @@
 """Offline tests for danus.human_summary.server — the summary_write tool.
 
-Monkeypatches ``server.driver.run_codex`` with a fake CompletedProcess (no codex,
+Monkeypatches ``server.driver.run_agent`` with a fake CompletedProcess (no Pi,
 no network, no API). Verifies:
   - summary_write on clean codex output writes report.md, status ok, no leaks,
     small dict (no full report body leaked into the return);
@@ -25,20 +25,20 @@ from ._fixtures import EXAMPLE_PROJECT, env, temp_project
 
 @contextmanager
 def _fake_codex(stdout="", returncode=0, stderr="", raise_exc=None):
-    """Replace server.driver.run_codex with a stub returning a CompletedProcess."""
-    orig = server.driver.run_codex
+    """Replace server.driver.run_agent with a stub returning a CompletedProcess."""
+    orig = server.driver.run_agent
 
-    def fake(prompt, *, model, effort, timeout=0):
+    def fake(prompt, *, model, thinking, timeout=0):
         if raise_exc is not None:
             raise raise_exc
         return subprocess.CompletedProcess(args=["fake"], returncode=returncode,
                                            stdout=stdout, stderr=stderr)
 
-    server.driver.run_codex = fake
+    server.driver.run_agent = fake
     try:
         yield
     finally:
-        server.driver.run_codex = orig
+        server.driver.run_agent = orig
 
 
 # a clean, id-free report body — passes the leak check
@@ -166,6 +166,25 @@ def test_summary_write_leak_is_flagged_and_report_not_kept():
         assert Path(out["leaky_md_path"]).exists()
 
 
+def test_summary_write_accepts_decimal_equation():
+    report = _CLEAN_REPORT + "\n\\[16\\phi(S)=6992962672132096=15S+1.\\]\n"
+    with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None), \
+            _fake_codex(stdout=report, returncode=0):
+        out = server.summary_write()
+        assert out["status"] == "ok"
+        assert out["leak_findings"] == []
+        assert Path(out["report_md_path"]).read_text(encoding="utf-8") == report
+
+
+def test_leak_findings_distinguishes_decimal_values_from_ids():
+    assert server.leak_findings("$16\\phi(S)=6992962672132096=15S+1$") == []
+    assert server.leak_findings("$n=1234567890123456$") == []
+    assert server.leak_findings("See 161f436b1c2d3e4f.")
+    assert server.leak_findings("See abcdefabcdefabcd.")
+    for label in ("fact", "fact_id:", "fact id =", "hash prefix:"):
+        assert server.leak_findings(f"See {label} `1234567890123456`.")
+
+
 def test_summary_write_nonzero_exit_is_honest_and_writes_nothing():
     with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None), \
             _fake_codex(stdout="partial", returncode=3, stderr="codex blew up"):
@@ -208,7 +227,9 @@ def test_project_resolution_by_name():
     with tempfile.TemporaryDirectory() as root:
         proj = Path(root) / "odd_sum"
         shutil.copytree(EXAMPLE_PROJECT, proj)
-        with env(DANUS_AGENTS_ROOT=root, DANUS_PROJECT_DIR=None):
+        with env(DANUS_AGENTS_ROOT=root, DANUS_PROJECT_DIR=None,
+                 DANUS_PI_HUMAN_SUMMARY_MODEL="local-qwen/test-summary",
+                 DANUS_PI_HUMAN_SUMMARY_THINKING="low"):
             with _fake_codex(stdout=_CLEAN_REPORT, returncode=0):
                 out = server.summary_write(project="odd_sum")
             assert out["status"] == "ok"
@@ -238,6 +259,9 @@ def main() -> None:
     print("  [ok] build_app wires summary_write")
     test_main_module_runs_build_app()
     print("  [ok] __main__ builds the app and calls run() once")
+    test_summary_write_accepts_decimal_equation()
+    test_leak_findings_distinguishes_decimal_values_from_ids()
+    print("  [ok] decimal equations pass; hex and explicitly labelled ids remain blocked")
     test_summary_write_nonzero_exit_is_honest_and_writes_nothing()
     print("  [ok] summary_write nonzero exit -> status error, nothing written")
     test_summary_write_empty_stdout_is_honest()

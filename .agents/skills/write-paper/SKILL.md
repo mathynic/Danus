@@ -12,14 +12,13 @@ clean PDF, ready for arXiv / an Overleaf (or other) LaTeX git repo. It is the
 publication sibling of `human-summary` (a reader-facing progress report with no
 bibliography).
 
-The heavy LaTeX work is delegated to a **local codex at extra-high (`xhigh`)
-reasoning** — the same codex machinery the workers and the verify service already
+The heavy LaTeX work is delegated to a **isolated Pi with the assigned paper model and thinking level** — the same Pi machinery the workers and the verify service already
 use. The writer,
 auditor, verifier, and reviser roles are wrapped behind the `write-paper` MCP
 service (tools `paper_write` / `reference_audit` / `reference_verify` / `paper_revise`):
 you call them with structured args, the tool assembles each role's prompt
 internally (so the style guide and fact-graph bytes never enter your context) and
-drives the codex with each role isolated by construction. The reference chain is
+drives the Pi with each role isolated by construction. The reference chain is
 `auditor (offline, flags) → verifier (online, checks) → reviser (edits)`. You
 orchestrate the stages, call these tools, gate on compilation, and surface the one
 or two real decisions to the operator.
@@ -31,8 +30,8 @@ or two real decisions to the operator.
 - The operator asks to **write**, **revise**, **audit references for**, or
   **push** the paper for a project.
 
-Do not use it for the progress report (`human-summary`) or the internal strategy
-synthesis (`elaboration`).
+Do not use it for the progress report (`human-summary`) or for the dense pro
+consult input (`elaboration`).
 
 ## Source of content: the fact graph (never your memory)
 
@@ -131,70 +130,78 @@ machine- or author-specific overlay.
 ## Per-call run logs (diagnostics)
 
 Every `paper_*` tool returns a `log_path` and writes a full on-disk diagnostic
-record there — the complete assembled prompt, codex's full stdout **and** full
+record there — the complete assembled prompt, Pi's full stdout **and** full
 stderr (not just the tail), the honest result, the tool's post-processing
 decisions, and the returned envelope. On a non-`ok` or surprising result, **read
-`log_path`** for the full assembled prompt + codex stdout/stderr + tool decisions
-before retrying or reporting — it lets you localize the failure (prompt vs codex
+`log_path`** for the full assembled prompt + Pi stdout/stderr + tool decisions
+before retrying or reporting — it lets you localize the failure (prompt vs Pi
 vs tool logic) instead of retrying blind. The small envelope (status / returncode
 / `stderr_tail` / flags / paths) is unchanged; `log_path` is additive. Run logs
 live under the paper's own `.runs/` (default `<project>/paper/.runs/`; a non-default
 paper → `<project>/papers/<paper_id>/.runs/`), gitignored; set
 `DANUS_WRITE_PAPER_RUN_LOG=0` to opt out (then `log_path` is `None`).
 
-## Editorial quality bar — write WELL, not LONG (your judgment, applied at every stage)
+## Editorial quality bar — LENGTH IS A QUALITY CRITERION (your judgment, applied at every stage)
 
-You are the paper's editor. There is **no hard length cap** — some results genuinely
-need many pages, and a fixed ceiling would only force you to mangle them. A good paper
-is short because it is well-SHAPED, not because it was cut to a number. Shaping it is
-YOUR job, and it starts before a single `paper_write` call:
+You are the paper's editor, and a good mathematics paper has a shape. Hold these
+standards actively; they are as binding as correctness:
 
-- **A paper is not a stack of facts — and YOU are the one who prevents that.** The two
-  controls that decide the paper's shape are both yours: which facts you SELECT (the
-  support layer) and the editorial `instructions` you write for each `paper_write`. So
-  first UNDERSTAND the proof strategy as a whole; then select the load-bearing results
-  that carry the argument and, in your instructions, direct that the **support layer is
-  developed in proper detail** while **every other fact contributes only the
-  mathematical content the argument needs** — stated, not re-narrated as a full proof.
-  A hundred-fact closure rendered flat, one lemma after another, is exactly the failure
-  this prevents: the writer renders what you hand it and how you tell it to, so the
-  shape is set by your selection and instructions. Calibrate "how much detail" by the
-  bar the whole-paper verifier uses (§5.5): a step a mathematics undergraduate could
-  fill unaided may be abbreviated; anything they could not must be developed or cited.
-  The mechanics of selecting and instructing are the BINDING RULE at stage 2; the
-  levers you apply are below.
-- **Length is a SYMPTOM, never a target.** If a draft feels too long, the cause is
-  almost always a violation of the shaping principle above — re-proving something
-  citable, or re-narrating a routine computation — not "too many pages" as such. Fix
-  the cause, not the page count. A genuinely deep result that is long AFTER honest
-  citation and the right level of detail is SUPPOSED to be long; do not mangle it to
-  hit a number.
-  When one paper's worth of contribution truly spans a book, the human practice is a
-  SERIES of papers (the `paper_id` split, lever #4) — an operator-initiated fork, not
-  a cap you enforce on your own.
-- **Density signals (health checks, not limits).** A strong paper usually carries
-  ~10–30 labeled results, one theorem-sized idea per section, and lemmas that exist
-  because the narrative needs them. Red flags that the shaping broke down:
-  100+ labeled results; helper-lemma sprawl around a single proof; repeated
-  setup/notation blocks; proofs that read as computation logs (transcription instead
-  of exposition). These signal "go re-apply the shaping principle above", not "cut to N pages".
-- **The levers, in order — all serve the shaping principle above, none a page count.** (1)
-  cite, don't re-prove (standard machinery → precise citations); (2) render at the
-  right granularity — full detail on the pivots, method+outcome on routine steps,
-  never one-lemma-per-fact; (3) curate which results the paper PRESENTS (a paper is
-  not every fact you proved; the support-layer BINDING RULE at stage 2); (4) **SPLIT
-  into companion papers** when the contribution genuinely spans more than one paper
-  (the `paper_id` mechanism — a deep development becomes its own "Part II" / technical
-  companion the main paper cites).
-- **The reviser cannot globally compress — so get the granularity right the first
-  time.** Measured on a real paper: a dedicated compression-only round asked for −27K
-  and delivered −0.5K; every "pay by compressing while adding" round under-paid while
-  the paper inflated. A patch-style reviser executes located edits; it cannot execute
-  global restructuring. So NEVER issue "compress the paper by N pages" — it silently
-  under-delivers. What CAN work: YOU find specific mechanical redundancy yourself (a
-  lemma proved twice, a definition declared twice, a duplicated setup block) and order
-  its removal as POINT EDITS. The durable fix, though, is upstream: honest citation +
-  right granularity when the section is first written.
+- **Length budget.** Two numbers, both binding: the **CURATION TARGET is ≤ 30
+  pages** (~90K chars of LaTeX source) — size the support layer at stages 0/2 so
+  the FIRST DRAFT lands at or under it, leaving headroom for verify-loop fills —
+  and the **FINAL DELIVERABLE stays within 50 pages** (~150K chars). A few dozen
+  pages is the practical limit of what humans read; past that the paper's flavor
+  NECESSARILY degrades — referees stop reading, the narrative drowns, and results
+  stop being findable. The ONLY exception: the operator EXPLICITLY commissions a
+  detailed technical report (record that in the brief); absent that, a draft
+  heading past ~150K chars means restructure or split (lever #4) — never keep
+  inflating. Only epochal, Fermat-scale results justify hundreds of pages, and
+  even those are published as a SERIES of papers, never one monolith.
+- **Density signals.** Rough health checks: a strong paper carries ~10–30 labeled
+  results; one theorem-sized idea per section; lemmas exist because the narrative
+  needs them, not because the fact graph had them. Red flags that the shape has
+  broken: 100+ labeled results in one document; helper-lemma sprawl around a
+  single proof; repeated setup/notation blocks; proofs that read as computation
+  logs (transcription instead of exposition).
+- **The levers, in order — use these BEFORE accepting length.** (1) curate harder
+  (present fewer results; the support-layer BINDING RULE); (2) cite, don't
+  re-prove (standard machinery → precise citations); (3) render at expert
+  compression (the synthesis doctrine in stage 5.5 — never one-lemma-per-fact);
+  (4) **SPLIT into multiple papers** — the `paper_id` mechanism exists for exactly
+  this: a deep technical development becomes its own companion paper ("Part II" /
+  "technical companion"), and the main paper cites it the way it would cite any
+  published work. The standard human practice for deep theorems is a short main
+  paper + a full-details companion — NOT a 200-page monolith.
+- **Where to apply it:** at stage 0, record a target length in the brief; at
+  stage 2/2b, size the tree so the assembled paper fits the budget; during the
+  verify→revise loop, WATCH the length — length pressure is a STRUCTURE
+  signal, and the durable fix is UPSTREAM (write it right the first time: the
+  proof-style spec, harder curation, cite-don't-re-prove), because post-hoc
+  compression has almost no lever (next bullet); multi-paper restructuring is
+  an operator-initiated fork, not your own exit; at deliver, a paper over
+  budget is a quality defect to report, not to hide.
+  **THE REVISER CANNOT COMPRESS — never order global compression.** Measured
+  on a real paper: a dedicated compression-only round asked for −27K and
+  delivered −0.5K; a retry with explicit per-section subtractive quotas
+  delivered −3.8K; and every "pay by compressing while adding" round
+  under-paid while the paper inflated ~5–14K/round. A patch-style reviser
+  executes located edits; it cannot execute global restructuring. So NEVER
+  issue "compress the paper (by N pages/chars)" — the ask silently
+  under-delivers. What CAN work: YOU find the specific, mechanical
+  redundancies yourself — a lemma proved twice, a definition declared twice,
+  a duplicated setup block, two sections deriving the same identity — and
+  order their removal as POINT EDITS ("delete the second proof under label Y;
+  keep the first at Z; replace the body with \ref{Z}"). If a round or two of
+  such located dedup does not recover the budget, STOP compressing — further
+  rounds make the paper worse, not shorter. Report the overrun honestly as a
+  delivery defect and put the structural fork (re-curate / split) to the
+  operator.
+  **THE CAP IS HARD — the freeze rule.** The moment the draft crosses the
+  cap, ADDITIONS FREEZE — recovery is by the located dedup edits above,
+  never by a global compress order; if they don't suffice, the freeze holds
+  and you report. No goal — not even "make the verifier pass" — overrides
+  the freeze: a verdict bought by inflation is a quality defect, not a
+  success.
 
 ## The pipeline (you drive these stages in order)
 
@@ -299,7 +306,7 @@ anchors exist and changed, it runs so they are not ignored.
 **Call the `paper_write` tool** (the `write-paper` MCP service). You do **not**
 build the prompt by hand and you do **not** read the style guide, the structure
 plan, or the fact graph into your own context — the tool assembles all of that
-internally and drives the codex, so the large bytes never enter your window.
+internally and drives the Pi, so the large bytes never enter your window.
 
 **First, curate — MANDATORY, and it is YOUR job, at EVERY level. `paper_subgraph`.**
 
@@ -330,15 +337,13 @@ proof would overflow a single writer pass. So do what a human author does: read 
 paper_subgraph(project=<project>, headline=[<target fact ids>|omit], paper_id=<paper_id|omit>)
 ```
 
-It returns, deterministically (no codex, no writes), `{status, headline,
+It returns, deterministically (no Pi, no writes), `{status, headline,
 headline_source, count, facts}` where each `facts[i]` is `{id, statement (one-line),
 predecessors, dependents (in-closure in-degree — higher = more load-bearing),
 glossary_introduces}` in topological order. Read it, pick the results the paper
 should PRESENT (the headline theorems + the lemmas their proofs actually turn on —
 NOT every granular intermediate step; those get cited), and write short editorial
-`instructions` (how to section, what to foreground — and encode the editorial shaping
-principle: support layer in detail, everything else stated minimally; see the
-editorial bar). An unset target → the same
+`instructions` (how to section, what to foreground). An unset target → the same
 `needs_target` refusal as `paper_write` (run `danus finalize` first).
 
 **Then write** — pass your selection + direction to `paper_write`:
@@ -399,10 +404,10 @@ PRIME DIRECTIVE) and `roles/PAPER_WRITER_PROMPT.md`; the **unified**
 and the seeded `REFERENCE_LEDGER.md`; the fact-graph math of the **target
 closure** (each fact's `## statement` / `## proof` / `## intuition` + the
 predecessor DAG, verbatim); and, iff the brief's `structural_exemplar` names an
-existing anchor, that ONE anchor as a structural exemplar. Those codex-facing
+existing anchor, that ONE anchor as a structural exemplar. Those Pi-facing
 fixed files (`roles/`, `style/`, `boilerplate/`) live under
 `agents/skills/write-paper/`, **not here** — the MCP reads and embeds them; you never do. It
-writes codex's stdout to `<project>/paper/main.tex` (a full `\documentclass{amsart}`
+writes Pi's stdout to `<project>/paper/main.tex` (a full `\documentclass{amsart}`
 … `\end{document}`, real `\ref`/`\cite`, manual `\begin{thebibliography}{99}`).
 
 The tool returns a small dict — `{tex_path, status, returncode, headline,
@@ -410,7 +415,7 @@ headline_source, selected_facts, fact_id_warnings, gaps, stderr_tail, log_path}`
 `{status:"needs_target", message, candidates, log_path}` when the target is unset,
 or `{status:"bad_fact_ids", unknown_fact_ids}` when a selected id is not in the
 graph). **Honesty:** it reports `status="ok"` only
-on a zero exit with non-empty output; a nonzero codex exit, an empty artifact, or
+on a zero exit with non-empty output; a nonzero Pi exit, an empty artifact, or
 a timeout is `status != "ok"` and **nothing is written** — do not treat a non-`ok`
 result as a produced paper, and a `needs_target` result means you must record the
 target first (`danus finalize`). `headline`/`headline_source` report which target
@@ -423,13 +428,13 @@ answer to a large closure: a well-chosen subset writes in one pass. But if even 
 prompt you assembled is still over budget (`DANUS_PAPER_WRITE_CHUNK_CHARS`, default
 ~800000 chars ≈ ~200K tokens) — a huge selection, or `fact_ids` omitted on a giant
 closure — `paper_write` falls back automatically to **chunked** generation: a
-**planning pass** (one codex call on the STATEMENTS ONLY of the set being written →
+**planning pass** (one Pi call on the STATEMENTS ONLY of the set being written →
 the fixed preamble + front matter + a section plan assigning every fact + the
-bibliography), then **per-section fill** (one codex call per section, each given THIS
+bibliography), then **per-section fill** (one Pi call per section, each given THIS
 section's full proofs + the fixed preamble/labels + every other result's statement
 for `\ref`), then a deterministic **stitch** into one `main.tex`. When you passed
 `fact_ids`/`instructions`, the fallback chunks exactly that curated set and the
-planner honors your instructions. Each call is still a NON-AGENTIC isolated codex
+planner honors your instructions. Each call is still a NON-AGENTIC isolated Pi
 (empty cwd, everything embedded, no tool calls) — chunking is decided in Python and
 sliced by section, not an agentic retrieval writer. The result carries `chunked:
 true` and `sections: <n>`. Under budget → the single-pass path runs unchanged.
@@ -441,11 +446,11 @@ generation fails honestly (`status="chunk_failed"`, `failed_phase`) and **no
 gate (stage 3) and `paper_verify_math`. If chunking keeps failing, prefer selecting
 a smaller `fact_ids` subset, or split the work into multiple papers via `paper_id`.
 
-**Manual fallback — you assemble and drive codex yourself (last resort).** If
+**Manual fallback — you assemble and drive Pi yourself (last resort).** If
 `paper_write` returns `status="chunk_failed"` (or any non-`ok` you cannot resolve by
 curating a smaller `fact_ids` subset or splitting into multiple papers), fall back to
-the flexible manual path: **you** write the paper by driving codex directly. This is
-the one place you assemble the codex prompt by hand — use your judgment (curate the
+the flexible manual path: **you** write the paper by driving Pi directly. This is
+the one place you assemble the Pi prompt by hand — use your judgment (curate the
 facts, restructure the sections, adjust emphasis) to get past whatever the
 deterministic path choked on.
 
@@ -455,17 +460,13 @@ deterministic path choked on.
    your curated `fact_ids` (each fact's `## statement`/`## proof` from
    `<project>/fact_graph/facts/*.md`, or via `paper_subgraph`), `style/STYLE_GUIDE.md`
    + `style/PAPER_STRUCTURE.md`, the brief, and the seeded `REFERENCE_LEDGER.md`.
-2. **Drive codex yourself.** The prompt is large — write it to a temp file and put it
-   on **stdin** (never argv), and run the repo's codex wrapper at `xhigh`, read-only
-   (the same flags the tool uses — see `danus.authoring.driver`):
-   ```bash
-   bin/codex exec --model "$DANUS_MAIN_MODEL" --config model_reasoning_effort=xhigh \
-     --sandbox read-only --skip-git-repo-check - < /tmp/writer_prompt.md \
-     > <project>/paper/main.tex          # or <project>/papers/<paper_id>/main.tex
-   ```
-   In this fallback the bytes DO enter your context (you read/assemble the prompt) —
-   that is the trade for flexibility, and it is acceptable because it is the rare last
-   resort, not the hot path.
+2. **Use the isolated authoring driver.** Write the fully assembled prompt to a
+   temporary file, then call `danus.authoring.driver.run_agent` with `networked=False`, the explicit `DANUS_PI_WRITE_PAPER_MODEL` and
+   `DANUS_PI_WRITE_PAPER_THINKING`, and the prompt as its input. Follow the
+   current call signature in `danus/authoring/driver.py`. It provides stdin
+   transport, an empty temporary cwd, no tools or ambient context, and bounded
+   execution. Inspect the returned stdout for leaks, nonempty content, and the return code before saving the
+   artifact. Do not replace this with a bare interactive Pi call.
 3. **Then re-enter the gates — verification is NOT bypassed.** Your hand-written
    `main.tex` goes through the SAME safety net as any tool-written one: the compile
    gate (stage 3), the reference audit/verify (stages 4/4.5), and **`paper_verify_math`**
@@ -577,7 +578,7 @@ Runs the LaTeX engine (default `pdflatex`; `xelatex`/`lualatex`/`tectonic` via
 no TeX Live installed, `TEX_ENGINE=tectonic` (after `bash scripts/install-tex.sh`)
 is the zero-dependency engine.
 **Do not proceed past a failed compile** — feed the offending log lines back to a
-codex revise round (stage 5) and recompile. The compile is the **tool's /
+Pi revise round (stage 5) and recompile. The compile is the **tool's /
 orchestrator's** gate, never the reviser's own self-check (the reviser runs in an
 empty cwd and cannot compile). **Authority boundary:** `paper_write` does NOT
 compile — run this gate once on the writer's first `main.tex`. `paper_revise`
@@ -598,7 +599,7 @@ reference_audit(project=<project>, paper_id=<paper_id|omit for default>)
 The tool assembles the auditor prompt (`roles/AGENTS.md` +
 `roles/REFERENCE_AUDITOR_PROMPT.md` + `main.tex` + `REFERENCE_LEDGER.md` — and
 **nothing else**: the auditor never sees the fact graph, the style guide, or the
-structure plan) and drives a codex that has **no tools and no network**. The
+structure plan) and drives a Pi that has **no tools and no network**. The
 auditor **only flags** entries it cannot vouch for; **verification is
 `reference_verify`'s job** (Stage 4.5), not the auditor's. It returns
 `{findings, ledger_path, status, returncode, log_path}`
@@ -623,10 +624,12 @@ verifier (online, checks) → reviser (edits)`, symmetric to the proving chain
 `worker → verifier → fact_graph`. The tool assembles the verifier prompt
 (`roles/AGENTS.md` + `roles/REFERENCE_VERIFIER_PROMPT.md` + `main.tex` +
 `REFERENCE_LEDGER.md` + the auditor's `findings` — and **no fact graph, style, or
-structure**) and drives a codex over the **networked** path:
-`--dangerously-bypass-approvals-and-sandbox` + the danus gateway at
+structure**) and drives a Pi over the **networked** path:
+an explicit tool allow-list with no filesystem or shell tools + the Danus gateway at
 `DANUS_ROLE=verifier` (exposing only `search_arxiv_theorems`, minimum privilege) +
-codex's built-in `web_search`. The codex still runs in an empty cwd, so it cannot
+the configured `web_search` extension. Matlas is always first; web
+search is only a fallback without a usable match. Search returns snippets,
+not full pages; insufficient evidence remains `unverifiable`. The Pi still runs in an empty cwd, so it cannot
 touch the project tree; its only outward reach is the gateway's read-only tool +
 web.
 
@@ -672,7 +675,7 @@ paper_revise(project=<project>, compile_log=<failing pdflatex lines>, notes=<ope
 The tool assembles the reviser prompt (`roles/AGENTS.md` +
 `roles/PAPER_REVISER_PROMPT.md` + `style/STYLE_GUIDE.md` + `main.tex` + the
 `REVISION_LOG.md` tail + the trigger you passed as `compile_log` / `citation_fixes`
-/ `notes` — and **no fact graph**), drives a codex, and — on a clean
+/ `notes` — and **no fact graph**), drives a Pi, and — on a clean
 gate — overwrites `<project>/paper/main.tex`. Pass the offending log lines from a
 failed compile as `compile_log`, the verifier's per-entry replacement suggestions as
 `citation_fixes` (Stage 4.5's seam), and any operator editorial direction or math
@@ -704,7 +707,7 @@ findings as `notes`.
   `[degraded: ...]` note if the reviser emitted no summary section).
 
 It returns `{tex_path, status, returncode, revision_log_path, leak_findings,
-compile, compile_attempts, stderr_tail, log_path}`; on a non-`ok` codex status nothing is
+compile, compile_attempts, stderr_tail, log_path}`; on a non-`ok` Pi status nothing is
 overwritten. Recompiling standalone (stage 3) after a revise round is your
 independent confirmation, but the tool has already gated the compile internally.
 
@@ -725,54 +728,44 @@ themselves a fact. Those seams are exactly where a correct set of facts becomes 
 incorrect paper. A fact's earlier `correct` verdict does not transfer to its
 re-stitched paper rendering.
 
-**What the tool does.** One fresh **paper-math verifier** codex (a dedicated role —
+**What the tool does.** One fresh **paper-math verifier** Pi (a dedicated role —
 separate from the fact-submission verifier and the reference verifier; a one-shot
 run, no resident service) reads the **whole** `main.tex` development in reading
 order plus the confirmed `REFERENCE_LEDGER.md`. It **trusts the confirmed precise
 citations** and scrutinizes the paper's **own reasoning and self-containedness** —
-no fact graph, no slicing. **The verifier CLASSIFIES every finding it raises** under
-one strict criterion: `ignorable` if a mathematics **undergraduate** could fill or
-follow the step unaided (a routine computation, a standard manipulation), `must-fix`
-for everything else (a missing definition, a load-bearing step with no derivation
-and no citation, an argument it cannot follow, a wrong deduction). The paper **passes
-(`correct`) iff it has zero `must-fix` findings**; any must-fix ⇒ `wrong`. The tool
-writes ONE `whole-paper` row to `<paper>/VERIFY_LEDGER.md` (**only the tool writes
-verdict rows**), carrying the must-fix findings in `repair_hints` and the ignorable
-ones in the row's `ignorable` field, and returns `{status, verdict, repair_hints,
-must_fix, ignorable, ignorable_findings, body_chars, ledger_path, log_path,
-deliver_ok, blockers}`.
+no fact graph, no slicing. A paper that leans on a lemma it never proves or
+notation it never defines is judged `wrong`, correctly: the paper, not the
+verifier, has to be complete. The tool writes ONE `whole-paper` row to
+`<paper>/VERIFY_LEDGER.md` (**only the tool writes verdict rows**) and returns
+`{status, verdict, repair_hints, body_chars, ledger_path, log_path, deliver_ok,
+blockers}`.
 
-**Honesty:** a failed verify **RUN** (codex error, unparseable verdict) is
+**Honesty:** a failed verify **RUN** (Pi error, unparseable verdict) is
 `status="verify_error"` — **NOT** a paper that passed; `status="passed"` requires
-an actual all-clear (no `must-fix` findings). Do not treat a `verify_error` as a
-clean paper.
+an actual `correct` verdict. Do not treat a `verify_error` as a clean paper.
 
-**The `ignorable` findings — record and surface, never chase.** These are the steps
-the verifier judged an undergraduate could fill. They do **not** block deliver and
-they are **not** yours to fill on a whim: leave the text as written, keep the
-verifier's `ignorable` list verbatim in your deliver report, and — if any of them
-still feels worth expanding — hand THAT decision to the operator. Chasing ignorable
-findings to force a longer paper is exactly the transcription bloat the writing
-principles forbid. Your active work is the `must-fix` list only.
+**On `wrong` — the verify → revise loop (you drive it, reading the ledger, not
+your memory).** `repair_hints` carries the verifier's located findings (which
+theorem/paragraph, what is broken). For each finding:
 
-**On `must-fix` (verdict `wrong`) — the verify → revise loop (you drive it, reading
-the ledger, not your memory).** `repair_hints` carries the verifier's located
-`must-fix` findings (which theorem/paragraph, what is broken). The verifier has
-already done the ignorable-vs-real classification; you do **not** re-litigate it —
-you ACT on each must-fix. For each:
-
-−1. **A must-fix means there is a genuine gap to CLOSE — not a fact to drop in.**
-   Do not think of it as "find the backing fact and paste it." A must-fix is the
-   paper itself being incomplete at that point: it may be one fact rendered
-   unclearly, or a whole sub-development that was never written up, or a step that
-   is actually wrong. Your job is to make the paper complete THERE — by writing the
-   missing argument from **verified facts** (curate + render, §0–§2 below), or, when
-   no fact establishes it, by sending it back to the swarm to be proved. **You never
-   author the mathematics yourself** (the fact graph is the only source; see
-   `paper-never-author-math`). What you never do is smooth a must-fix over with a
-   summarizing phrase — that is precisely what the verifier rejected.
-
-   **A must-fix that needs MANY facts — KEEP CURATING, KEEP WRITING.** If
+−1. **TRIAGE FIRST — the verifier's verdict is a signal, not an order.** Before
+   fixing anything, classify each finding with YOUR OWN mathematical judgment:
+   - **A real gap** — the paper's own NOVEL load-bearing content is missing,
+     circular, or wrongly argued (a new induction, a new positivity /
+     no-cancellation argument, a new comparison theorem, a genuinely flawed
+     deduction). ONLY these get the fact-curation + revise treatment below.
+   - **A standard-type computation flagged for being summarized** — the step's
+     TYPE is textbook technique an expert reproduces mechanically (a finite
+     explicit low-degree expansion, a standard blowup/projective-bundle
+     pushforward, a routine circuit/rank argument, a Kunneth/direct-sum
+     factorization) and the paper states what is computed and the outcome. Do
+     **NOT** auto-fill these: stuffing every standard computation into the paper
+     is how the editorial length budget dies and the paper's flavor with it.
+     Leave the text as written, RECORD the finding honestly (ledger + your
+     deliver report, verbatim), and hand the fill-or-not decision to the
+     OPERATOR — whether a standard-computation gap is worth pages is a human
+     call, not yours and not the verifier's.
+   - **A real gap that needs MANY facts — KEEP CURATING, KEEP WRITING.** If
      filling a gap would take dozens or hundreds of facts, that is NOT a
      reason to stop or defer. It means the gap is itself a development that
      gets the SAME treatment as the paper: **extract its support layer and
@@ -820,10 +813,10 @@ you ACT on each must-fix. For each:
      duplicated disclosures). Recover the space by LOCATED dedup edits you
      identify yourself (never a global compress order — the reviser cannot
      execute one; see the editorial bar), then write the gap. You do NOT
-     defer a must-fix on your own authority: the companion-paper /
+     defer a gap on your own authority: the companion-paper /
      conditional-statement / override forks exist, but they are decisions
      only the OPERATOR can initiate; your default is always: as long as a
-     must-fix stands, you write.
+     gap stands, you write.
      **THE SPIN-OFF FORK — raise it, don't decide it.** If the paper you have
      is otherwise a sound, well-structured ~30-page article, but your honest
      estimate says this ONE detail cannot be filled within a few pages even
@@ -889,27 +882,27 @@ you ACT on each must-fix. For each:
      point burns budget and damages the paper; asking is the professional
      move, not a failure.
    Deliver honestly either way: report the verifier's verdict as it stands,
-   with the verifier's `ignorable` list attached (which `must-fix` you filled,
-   which `ignorable` findings remain) — never present a `must-fix` you smoothed
-   over as "passed".
+   with your triage attached (which findings you filled, which you classified
+   standard-and-deferred) — never present a triaged-away finding as "passed".
 
-   **THE TERMINAL STATE — "passes modulo ignorable computations".** On a paper
+   **THE TERMINAL STATE — "passes modulo trivial computations".** On a paper
    written from verified facts, expect the FIRST verify to yield mostly
-   `ignorable` findings plus AT MOST one or two `must-fix` structural gaps. Fill
-   only the `must-fix` ones (each a small curated supplement — a support layer and
-   a few K of expert-compressed writing), re-verify once, and you should reach
-   zero `must-fix` with only an `ignorable` residual. **Zero `must-fix` IS the
-   successful end of the loop** (the tool reports `correct` / `deliver_ok`): stop,
-   report the verdict with the `ignorable` list, and hand the fill-or-not calls to
-   the operator. Do NOT expand `ignorable` items to make the paper longer — the
-   verifier already judged a competent reader fills them, and chasing them is how a
-   paper bloats into a monograph. If you find yourself in a fourth-plus revise
-   round still filling, STOP: you are over-filling `ignorable` content the
-   verifier never asked you to write.
+   standard-type findings plus AT MOST one or two REAL structural gaps. Fill
+   only those (each a small curated supplement — a support layer and a few K
+   of expert-compressed writing), re-verify once, and you should be at a
+   residual of ONLY standard-type/trivial findings. **That residual IS the
+   successful end of the loop**: stop, report the verdict as it stands with
+   the trivial-residual list, and hand the fill-or-not calls to the operator.
+   Do NOT keep filling standard-type items to chase a clean binary verdict —
+   that chase is precisely how a 40-page paper bloats into a monograph while
+   the verifier's re-sampling keeps moving the target. **No goal overrides
+   the triage** (the mirror of the length-freeze rule). If you find yourself
+   in a fourth-plus revise round still filling, STOP and re-triage: you are
+   over-filling.
 
-   **THE QUALITY BACKSTOP — fewer findings is not the goal; a better paper is.**
+   **THE QUALITY BACKSTOP — fewer gaps is not the goal; a better paper is.**
    Keep the TOTAL number of writing rounds small (the healthy trajectory:
-   one curated write + small located fixes + at most one real must-fix
+   one curated write + small located fixes + at most one real-gap
    supplement). Across rounds, judge the PAPER, not just the findings count:
    if findings are going down but the paper is getting worse — narrative
    giving way to fact-stacking, structure fragmenting, length creeping — the
@@ -980,7 +973,7 @@ you ACT on each must-fix. For each:
 **On `too_large` — YOU decompose; the tool never chunks.** `too_large` means the
 assembled verifier input (role prompt + `REFERENCE_LEDGER` + the whole `main.tex`
 body) exceeds `DANUS_PAPER_VERIFY_WHOLE_DOC_CAP` (default ~700K chars ≈ 175K
-tokens): one codex call cannot hold the paper. The tool records the blocker
+tokens): one Pi call cannot hold the paper. The tool records the blocker
 honestly and does **not** split — decomposition is a judgment call, so it is
 yours:
 
@@ -1010,12 +1003,10 @@ yours:
 3. **Drive the verifier yourself**, mirroring the tool: read
    `agents/skills/write-paper/roles/PAPER_MATH_VERIFIER_PROMPT.md` (and
    `roles/AGENTS.md`), append the confirmed `REFERENCE_LEDGER.md` and the part
-   document, and run a fresh `bin/codex exec --sandbox read-only` per part; read
-   the final findings JSON from its output. A part is clear iff it has **zero
-   `must-fix` findings** (an `ignorable`-only residual still clears — record and
-   surface it). A part carrying any `must-fix` → the revise loop above for those
-   findings, then re-verify that part and every part that took its statement as
-   established.
+   document, and run a fresh isolated offline authoring-driver call using the same zero-tool profile per part; read
+   the final verdict JSON from its output. Every part must return `correct`. A
+   `wrong` in the part for R_k → the revise loop above for those findings, then
+   re-verify that part and every part that took R_k's statement as established.
 4. **Clearing the gate:** the ledger still holds the `too_large` row and only the
    tool writes verdicts — so surface the per-part record (each part's scope,
    verdict, log) to the **operator**, and only on their explicit confirmation set
@@ -1054,7 +1045,7 @@ mathematics, cite honestly, never fabricate a reference, leak no pipeline metada
 `\begin{thebibliography}{99}`, manual `Theorem~\ref{}` cross-references, exact
 citation numbers, the filler bans, and the acknowledgement disclosure — is the
 **default** AMS-style house style. It lives in `STYLE_GUIDE.md` /
-`PAPER_STRUCTURE.md`, is embedded into the codex by the tool, and is the
+`PAPER_STRUCTURE.md`, is embedded into the Pi by the tool, and is the
 operator's to change (edit those files, or override per paper in
 `PROJECT_BRIEF.md`). **You never apply it yourself** — you do not write LaTeX.
 

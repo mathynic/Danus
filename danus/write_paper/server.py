@@ -4,16 +4,16 @@ Wraps the four paper roles (writer / auditor / verifier / reviser) behind hard-c
 MCP tools so the main agent invokes them with **structured args** (never a
 hand-assembled prompt): the large bytes (style guide + fact-graph content) are
 assembled inside the tool (``assemble.py``) and never pass through the main
-agent's context, and each role's codex runs isolated by construction
+agent's context, and each role's Pi process runs isolated by construction
 (``driver.py`` — empty cwd + fully-embedded prompt). The reference chain is
 ``auditor (offline, flags) -> verifier (online, checks) -> reviser (edits)`` —
 symmetric to the proving chain ``worker -> verifier -> fact_graph``. Only
-``reference_verify`` runs codex over the NETWORKED path (gateway
-``search_arxiv_theorems`` + web_search, ``DANUS_ROLE=verifier`` minimum privilege);
+``reference_verify`` runs Pi over the networked path (gateway
+``search_arxiv_theorems`` plus optional web search, verifier minimum privilege);
 the other three stay offline.
 
 Tool returns are **small and honest**: paths + status + flags, never the full
-``.tex``. ``status`` reflects codex's returncode/stderr/stdout — never ``ok`` on
+``.tex``. ``status`` reflects Pi's returncode/stderr/stdout — never ``ok`` on
 a nonzero exit, empty stdout, or timeout.
 
 Config resolution (env read at CALL time):
@@ -21,9 +21,9 @@ Config resolution (env read at CALL time):
                       address any project by name via the ``project`` arg
   DANUS_PROJECT_DIR   fallback project dir when no ``project`` name is given
   DANUS_WRITE_PAPER_SKILL_DIR   the operator-editable fixed files (see assemble.py)
-  DANUS_CODEX_BIN     codex binary
-  DANUS_WRITE_PAPER_MODEL / DANUS_WRITE_PAPER_EFFORT   per-service codex overrides;
-                      fall back to the neutral DANUS_CODEX_MODEL / DANUS_CODEX_EFFORT
+  DANUS_PI_BIN                                    Pi binary
+  DANUS_PI_WRITE_PAPER_MODEL / _THINKING          required offline assignment
+  DANUS_PI_REFERENCE_VERIFY_MODEL / _THINKING     required networked assignment
 """
 
 from __future__ import annotations
@@ -68,26 +68,47 @@ _LEAK_PATTERNS = [
 # --------------------------------------------------------------------------- #
 
 def _model() -> str:
-    """Per-service model override, else the neutral default: DANUS_WRITE_PAPER_MODEL
-    -> DANUS_CODEX_MODEL -> the driver's built-in default."""
-    return os.environ.get("DANUS_WRITE_PAPER_MODEL") or driver.default_model()
+    """Return the explicit Pi offline paper-author assignment."""
+    value = os.environ.get("DANUS_PI_WRITE_PAPER_MODEL", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_WRITE_PAPER_MODEL is required")
+    return value
 
 
-def _effort() -> str:
-    """Per-service effort override, else the neutral default:
-    DANUS_WRITE_PAPER_EFFORT -> DANUS_CODEX_EFFORT -> the driver's built-in default."""
-    return os.environ.get("DANUS_WRITE_PAPER_EFFORT") or driver.default_effort()
+def _thinking() -> str:
+    """Return the explicit Pi offline paper-author thinking level."""
+    value = os.environ.get("DANUS_PI_WRITE_PAPER_THINKING", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_WRITE_PAPER_THINKING is required")
+    return value
+
+
+def _reference_model() -> str:
+    value = os.environ.get("DANUS_PI_REFERENCE_VERIFY_MODEL", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_REFERENCE_VERIFY_MODEL is required")
+    return value
+
+
+def _reference_thinking() -> str:
+    value = os.environ.get("DANUS_PI_REFERENCE_VERIFY_THINKING", "").strip()
+    if not value:
+        raise RuntimeError("DANUS_PI_REFERENCE_VERIFY_THINKING is required")
+    return value
+
+
+_effort = _thinking  # compatibility for callers/tests using the legacy name
 
 
 # --------------------------------------------------------------------------- #
-# codex driving + honesty                                                     #
+# Pi driving + honesty                                                        #
 # --------------------------------------------------------------------------- #
 
 def _attach_raw(res: Dict[str, Any], cp: Any) -> Dict[str, Any]:
-    """Attach the FULL stderr and the codex argv to the classifier's small dict so
+    """Attach full stderr and the Pi argv to the classifier's small dict so
     the per-call run log can record them (``classify_outcome`` keeps only a
-    ``stderr_tail`` and drops the command). The prompt is passed to codex over STDIN
-    (the driver uses ``input=prompt`` with an argv ending in ``-``), so the argv
+    ``stderr_tail`` and drops the command). The prompt is passed to Pi over stdin,
+    so the argv
     carries NO prompt and NO secret — safe to log. ``cp`` is the driver's
     ``CompletedProcess`` on a normal run, or the raised exception on a
     timeout/missing-binary (``TimeoutExpired`` carries ``.cmd``, no ``.stderr``)."""
@@ -97,30 +118,30 @@ def _attach_raw(res: Dict[str, Any], cp: Any) -> Dict[str, Any]:
 
 
 def _drive(prompt: str, effort: Optional[str] = None) -> Dict[str, Any]:
-    """Run the codex driver once and classify the outcome honestly (see
+    """Run the Pi driver once and classify the outcome honestly (see
     ``authoring.common.classify_outcome``: ``ok`` needs a zero exit AND non-empty
     stdout; a nonzero exit, timeout, missing binary, or empty output is not
     ``ok``). Also attaches ``stderr_full`` + ``cmd`` for the run log (see
     ``_attach_raw``). ``effort`` overrides the reasoning effort for this call (e.g.
     ``"low"`` for a mechanical compile-fix retry — no reasoning needed)."""
     try:
-        cp: Any = driver.run_codex(prompt, model=_model(), effort=effort or _effort())
+        cp: Any = driver.run_agent(
+            prompt, model=_model(), thinking=effort or _thinking())
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         cp = e
     return _attach_raw(classify_outcome(cp, artifact_noun="artifact"), cp)
 
 
 def _drive_networked(prompt: str) -> Dict[str, Any]:
-    """Like ``_drive`` but over the NETWORKED codex path (``driver.run_codex(
-    networked=True)``): ``--dangerously-bypass-approvals-and-sandbox`` + the danus
-    gateway injected at ``DANUS_ROLE=verifier`` (read-only ``search_arxiv_theorems``,
-    minimum privilege) + codex's built-in ``web_search``. Used ONLY by
-    ``reference_verify`` — the sole tool that needs live arXiv/web access. Same honesty
+    """Like ``_drive`` but over the networked Pi profile. It explicitly loads
+    the Danus verifier bridge and optionally the configured web-search extension.
+    Used only by ``reference_verify``. Same honesty
     classifier (a nonzero exit / empty stdout / timeout is never ``ok``); also
     attaches ``stderr_full`` + ``cmd`` for the run log."""
     try:
-        cp: Any = driver.run_codex(prompt, model=_model(), effort=_effort(),
-                                   networked=True, gateway_role="verifier")
+        cp: Any = driver.run_agent(
+            prompt, model=_reference_model(), thinking=_reference_thinking(),
+            networked=True, gateway_role="verifier")
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         cp = e
     return _attach_raw(classify_outcome(cp, artifact_noun="verdicts"), cp)
@@ -144,9 +165,9 @@ def _write_run_log(tool: str, project_dir: Any, prompt: Optional[str],
     (or ``None`` when disabled / on any failure).
 
     Mirrors the verify service's per-run ``log.md`` (``danus/verify/launcher.py``):
-    the full assembled prompt, codex's FULL stdout AND FULL stderr, the honest
+    the full assembled prompt, Pi's full stdout and full stderr, the honest
     result, the tool's post-processing decisions, and the small envelope the tool is
-    about to return — so the main agent can localize a failure (prompt vs codex vs
+    about to return — so the main agent can localize a failure (prompt vs Pi vs
     tool logic) without the bytes ever entering its context.
 
     Written to ``<paper workspace>/.runs/<utc>-<tool>/log.md`` (``<utc>`` = the
@@ -166,28 +187,31 @@ def _write_run_log(tool: str, project_dir: Any, prompt: Optional[str],
         log_path = run_dir / "log.md"
 
         cmd = res.get("cmd")
-        command = " ".join(str(c) for c in cmd) if cmd else "(no codex run)"
+        command = " ".join(str(c) for c in cmd) if cmd else "(no Pi run)"
         stdout = res.get("stdout", "") or "(empty)"
         stderr = res.get("stderr_full", "") or "(empty)"
         prompt_body = prompt if prompt is not None else (
-            "(no prompt — early return before codex was driven)")
+            "(no prompt — early return before Pi was driven)")
 
         parts: List[str] = []
         parts.append("## Header")
         parts.append(f"- utc: {utc_now()}")
         parts.append(f"- tool: {tool}")
         parts.append(f"- project: {project_dir}")
-        parts.append(f"- model: {_model()} / effort: {_effort()}")
-        parts.append(f"- networked: {tool == 'reference_verify'}")
+        networked = tool == "reference_verify"
+        log_model = _reference_model() if networked else _model()
+        log_thinking = _reference_thinking() if networked else _thinking()
+        parts.append(f"- model: {log_model} / thinking: {log_thinking}")
+        parts.append(f"- networked: {networked}")
         parts.append(f"- command: {command}")
 
         parts.append("\n## INPUT — assembled prompt\n")
         parts.append(prompt_body)
 
-        parts.append("\n## CODEX OUTPUT — stdout\n")
+        parts.append("\n## PI OUTPUT — stdout\n")
         parts.append(stdout)
 
-        parts.append("\n## CODEX OUTPUT — stderr\n")
+        parts.append("\n## PI OUTPUT — stderr\n")
         parts.append(stderr)
 
         parts.append("\n## RESULT")
@@ -1129,10 +1153,10 @@ def reference_verify(project: Optional[str] = None,
     Assembles the verifier prompt (``roles/AGENTS.md`` +
     ``roles/REFERENCE_VERIFIER_PROMPT.md`` + ``main.tex`` + ``REFERENCE_LEDGER.md``
     + the auditor's ``findings`` — and **no fact graph / style / structure**), then
-    drives a codex over the **networked** path (``--dangerously-bypass-approvals-
-    and-sandbox`` + the danus gateway at ``DANUS_ROLE=verifier`` exposing only
-    ``search_arxiv_theorems`` + codex's built-in ``web_search``; empty cwd, so codex
-    still cannot touch the project tree). It parses the per-entry verdict objects,
+    drives Pi over the isolated networked path with the explicit Danus verifier
+    extension exposing ``search_arxiv_theorems`` and, when configured, a separate
+    `web_search` extension. Built-in filesystem and shell tools remain disabled.
+    It parses the per-entry verdict objects,
     and on an honest ``ok`` run updates ``REFERENCE_LEDGER.md`` **in place** — each
     verified/corrected row's ``verified-by`` becomes ``verifier`` (+ ``source_url``
     + authoritative metadata), other verdicts set ``verified-by: unverified
@@ -1572,44 +1596,16 @@ def _append_revision_log(log_path: Path, *, compile_log: Optional[str],
 # paper_verify_math — whole-paper math verification gate                      #
 # --------------------------------------------------------------------------- #
 
-def _render_findings(findings: List[Any]) -> str:
-    """Render a list of classified findings into a single-line human string (the
-    ledger stores one line per field, so newlines are avoided). Each finding may be a
-    dict (``location``/``issue``) or a bare string."""
-    out: List[str] = []
-    for f in findings:
-        if isinstance(f, dict):
-            loc = str(f.get("location") or "").strip()
-            iss = str(f.get("issue") or f.get("report") or f.get("hint") or "").strip()
-            out.append((loc + ": " if loc else "") + iss)
-        else:
-            out.append(str(f).strip())
-    return " | ".join(x for x in out if x)
-
-
-def _parse_paper_verdict(stdout: str) -> Tuple[Optional[str], List[Any], List[Any]]:
-    """Parse the THIRD verifier's (paper math verifier) output.
-
-    New contract: the LAST JSON object carrying a ``findings`` list, each finding
-    classified ``class: ignorable|must-fix`` (the prompt tells it to end with exactly
-    that object). Deliverability is DERIVED, not stated: the paper passes
-    (``"correct"``) iff there are ZERO ``must-fix`` findings; any ``must-fix`` ⇒
-    ``"wrong"``. ``ignorable`` findings never block — they are surfaced to the
-    operator. A finding whose ``class`` is missing/unknown defaults to ``must-fix``
-    (never silently downgrade a gap).
-
-    Backward-compatible: an old-style ``{verdict: correct|wrong, repair_hints}`` object
-    with no ``findings`` key is still honored (``wrong`` ⇒ one synthetic must-fix from
-    its hints/report).
-
-    Returns ``(verdict, must_fix, ignorable)``: ``verdict`` is the derived
-    ``"correct"``/``"wrong"`` (or ``None`` when nothing parses); ``must_fix`` and
-    ``ignorable`` are the finding objects in each class. Uses a balanced JSON scan
-    (``raw_decode`` from each ``{``) so text containing braces (LaTeX) does not break
-    parsing."""
+def _parse_paper_verdict(stdout: str) -> Tuple[Optional[str], str]:
+    """Parse the THIRD verifier's (paper math verifier) output: the LAST JSON object
+    that carries a ``verdict`` of ``correct``/``wrong`` (the prompt tells it to end
+    with exactly that object). Returns ``(verdict, repair_hints)`` — ``verdict`` is
+    the normalized lowercase string or ``None`` when none parses; ``repair_hints`` is
+    the object's hints (empty on ``correct``, else hints or the report). Uses a
+    balanced JSON scan (``raw_decode`` from each ``{``) so repair-hint text containing
+    braces (LaTeX) does not break parsing."""
     dec = json.JSONDecoder()
-    best_findings: Optional[List[Any]] = None
-    best_verdict_obj: Optional[Dict[str, Any]] = None
+    best: Optional[Dict[str, Any]] = None
     i = 0
     while True:
         j = stdout.find("{", i)
@@ -1621,27 +1617,13 @@ def _parse_paper_verdict(stdout: str) -> Tuple[Optional[str], List[Any], List[An
             i = j + 1
             continue
         i = end
-        if not isinstance(obj, dict):
-            continue
-        if isinstance(obj.get("findings"), list):
-            best_findings = obj["findings"]
-        elif str(obj.get("verdict", "")).strip().lower() in ("correct", "wrong"):
-            best_verdict_obj = obj
-    # New schema wins when present (even alongside a stray old-style object).
-    if best_findings is not None:
-        must: List[Any] = []
-        ign: List[Any] = []
-        for f in best_findings:
-            cls = str(f.get("class", "")).strip().lower() if isinstance(f, dict) else ""
-            (ign if cls == "ignorable" else must).append(f)
-        return ("correct" if not must else "wrong"), must, ign
-    if best_verdict_obj is not None:
-        v = str(best_verdict_obj.get("verdict")).strip().lower()
-        if v == "correct":
-            return "correct", [], []
-        hints = str(best_verdict_obj.get("repair_hints") or best_verdict_obj.get("report") or "")
-        return "wrong", ([{"issue": hints}] if hints else [{"issue": "unspecified gap"}]), []
-    return None, [], []
+        if isinstance(obj, dict) and str(obj.get("verdict", "")).strip().lower() in ("correct", "wrong"):
+            best = obj
+    if best is None:
+        return None, ""
+    verdict = str(best.get("verdict")).strip().lower()
+    hints = "" if verdict == "correct" else str(best.get("repair_hints") or best.get("report") or "")
+    return verdict, hints
 
 
 def paper_verify_math(project: Optional[str] = None,
@@ -1671,20 +1653,15 @@ def paper_verify_math(project: Optional[str] = None,
 
     Ledger: writes ONE ``whole-paper`` row to ``<paper>/VERIFY_LEDGER.md``
     (status ``correct`` / ``wrong`` / ``oversized`` / ``pending``); ONLY this tool
-    writes verdict rows. The verifier CLASSIFIES its findings: a paper passes
-    (``correct``) iff it has ZERO ``must-fix`` findings (a step an undergraduate could
-    not fill unaided); any must-fix ⇒ ``wrong``. ``ignorable`` findings (an
-    undergraduate could fill them) never block — they are recorded on the row and
-    surfaced to the operator. Deliver is gated by ``pmv.deliver_ok`` reading the
-    ledger (``correct`` / ``trusted`` / ``overridden`` pass).
+    writes verdict rows. Deliver is gated by ``pmv.deliver_ok`` reading the ledger
+    (``correct`` / ``trusted`` / ``overridden`` pass).
 
     **Honesty:** a failed verify RUN (codex error / unparseable verdict) is
     ``status='verify_error'`` — NOT a paper that passed. ``status='passed'``
-    requires an actual all-clear (no must-fix findings).
+    requires an actual ``correct`` verdict.
 
-    Returns ``{status, units_total, correct, wrong, verdict, repair_hints, must_fix,
-    ignorable, ignorable_findings, body_chars, ledger_path, log_path, deliver_ok,
-    blockers}``."""
+    Returns ``{status, units_total, correct, wrong, verdict, repair_hints,
+    body_chars, ledger_path, log_path, deliver_ok, blockers}``."""
     pdir = resolve_project(project)
     ws = assemble.paper_workspace(pdir, paper_id)
     ledger_path = ws / "VERIFY_LEDGER.md"
@@ -1741,34 +1718,25 @@ def paper_verify_math(project: Optional[str] = None,
 
     verify_error: Optional[str] = None
     verdict: Optional[str] = None
-    must_fix: List[Any] = []
-    ignorable: List[Any] = []
     hints = ""
-    ign_text = ""
     res = _drive(prompt)
     if res["status"] != "ok":
         verify_error = res.get("error") or "paper-math verifier codex returned non-ok"
         hints = verify_error
     else:
-        verdict, must_fix, ignorable = _parse_paper_verdict(res["stdout"])
+        verdict, hints = _parse_paper_verdict(res["stdout"])
         if verdict is None:
             verify_error = "could not parse a verdict from the paper-math verifier output"
             hints = verify_error
-        else:
-            hints = _render_findings(must_fix)
-            ign_text = _render_findings(ignorable)
 
     if verify_error is not None:
         status_row, last = "pending", "verify-error"
     else:
-        # DERIVED verdict: any must-fix ⇒ wrong; else correct. ignorable findings are
-        # recorded but never block (surfaced to the operator, not chased).
         status_row = "correct" if verdict == "correct" else "wrong"
         last = str(verdict)
     row = pmv.LedgerRow(
         unit_id="whole-paper", label="whole-paper", source_fact="",
         status=status_row, last_verdict=last, repair_hints=str(hints),
-        ignorable=ign_text,
         attempts=pmv.merge_attempts(prev, "whole-paper"), last_checked_utc=pmv.utc())
     pmv.write_ledger(ledger_path, [row])
 
@@ -1787,9 +1755,6 @@ def paper_verify_math(project: Optional[str] = None,
         "wrong": 1 if status_row == "wrong" else 0,
         "verdict": verdict,
         "repair_hints": str(hints),
-        "must_fix": len(must_fix),
-        "ignorable": len(ignorable),
-        "ignorable_findings": ign_text,
         "body_chars": len(body),
         "ledger_path": str(ledger_path),
         "deliver_ok": ok,
@@ -1801,9 +1766,7 @@ def paper_verify_math(project: Optional[str] = None,
         "paper_verify_math", pdir, prompt, res,
         {"whole_doc": True, "verifier": "paper-math (third verifier)",
          "verdict": verdict, "status_row": status_row,
-         "must_fix": len(must_fix), "ignorable": len(ignorable),
-         "deliver_ok": ok, "body_chars": len(body), "repair_hints": str(hints)[:500],
-         "ignorable_findings": ign_text[:500]},
+         "deliver_ok": ok, "body_chars": len(body), "repair_hints": str(hints)[:500]},
         envelope=out, paper_id=paper_id)
     return out
 

@@ -20,23 +20,26 @@ context. Each issue must include `location` and `issue`.
    - `summary`
    - `critical_errors`
    - `gaps`
-3. Apply strict verdict rule:
+3. If an operational failure (tool, provider, credentials, file access, or
+   runtime) prevented completing verification, emit the operational no-verdict
+   object described below. Do not classify that failure as a proof gap or error.
+4. Otherwise apply the strict mathematical verdict rule:
    - `correct` iff `critical_errors=[]` and `gaps=[]`.
    - otherwise `wrong`.
-4. If verdict is `wrong`, produce concrete non-empty `repair_hints`.
-5. Self-check the JSON against its schema before emitting — do this by reasoning, not by calling a tool:
-   - `verdict` is exactly `"correct"` or `"wrong"`,
-   - `repair_hints` is non-empty **iff** `verdict == "wrong"` (empty string when `"correct"`),
+5. If verdict is `wrong`, produce concrete non-empty `repair_hints`.
+6. Self-check the JSON against its schema before emitting — do this by reasoning, not by calling a tool:
+   - `verdict` is exactly `"correct"` or `"wrong"` after a completed mathematical
+     review, or exactly `"error"` for an operational no-verdict,
+   - `repair_hints` is non-empty **iff** `verdict == "wrong"` (empty when
+     `"correct"` or operational `"error"`),
    - every entry of `critical_errors` and `gaps` has both `location` and `issue`,
-   - the verdict is consistent with the rule in step 3 (any critical error or gap forces `"wrong"`).
+   - the verdict is consistent with the rule in step 4 (any mathematical critical
+     error or gap forces `"wrong"`).
    If the self-check fails, correct the object before continuing.
-6. Write the final JSON to the run's result file and emit it as your final message.
-   The verify service injects the absolute path for this run — write to
-   `results/{run_id}/verification.json` under the service-provided run directory
-   (`{run_id}` is the `Run_id` given to you). The verify service reads this file
-   back and returns it verbatim as the HTTP `/verify` response; you invoke no MCP
-   tool to persist it. Stop only after the file is written and the same JSON is
-   your final message.
+7. Emit the final payload as exactly one JSON object in the final response, with
+   no prose or second object. Prefer raw JSON without a Markdown fence. Do not
+   write an output file; the verify service extracts and validates Pi's final
+   assistant response.
 
 ## Output Contract
 
@@ -55,12 +58,15 @@ Final output JSON:
 ```
 
 If there is any error or gap, verdict must be `"wrong"` and `repair_hints` must be non-empty.
+Here “error” means a mathematical critical error in the proof. An operational
+failure instead uses empty finding lists, `"verdict":"error"`, empty
+`repair_hints`, and a summary naming the operational failure. The service turns
+that response into a no-verdict and never returns it as a mathematical rejection.
 
 ## Tools
 
-- None — you build, self-check, and write the report by reasoning. The final JSON
-  is written to `results/{run_id}/verification.json`; the verify service returns it
-  as the `/verify` response.
+- None — build and self-check the report by reasoning, then return it in the final
+  response. The verify service performs the persistence needed for its own log.
 
 (The verdict is the verifier's only output — no memory is written; the worker does
 all writing to global memory and the fact graph.)

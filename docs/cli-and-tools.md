@@ -21,10 +21,11 @@ there is no default project.
 | verb | form | what it does |
 |---|---|---|
 | `list` | `danus list [--json]` | all projects + live worker counts + model |
-| `new` | `danus new <project> [--roles high:3,xhigh:4] [--model M]` | scaffold a project + worker dirs; default roster 3 `high` + 4 `xhigh` |
+| `new` | `danus new <project> [--roles high:3] [--model M]` | scaffold a project + worker dirs; omit `--model` (or use `per-role`) for configured role models |
 | `assign` | `danus assign <project>/<worker> (--task "…" \| --file P \| --stdin)` | write that worker's per-round `TASK.md` (**replaces**, not appends) |
 | `finalize` | `danus finalize <project> [--paper <paper_id>] [<fact_id> …]` | record the approved target theorem(s) in the paper's `TARGET.md` (what write-paper reads; default paper → `<project>/TARGET.md`, a non-default `--paper` → `<project>/papers/<paper_id>/TARGET.md`). **With no id:** print candidate terminal facts as suggestions (writes nothing) |
-| `start` | `danus start <project>[/<worker>]` | launch the autonomous worker loop(s) |
+| `start` | `danus start <project>[/<worker>] [--max-rounds N]` | launch worker loop(s); optional per-launch pilot cap, otherwise unlimited |
+| `validate` | `danus validate <project> [--check-services]` | read-only supervised-run preflight; checks problem, assignments, models, scaffold, and optionally verifier health |
 | `status` | `danus status <project>[/<worker>] [--json]` | per-worker liveness + round + last activity (`stuck?` is a soft signal) |
 | `stop` | `danus stop <project>[/<worker>] [--force]` | graceful (finish the round, exit at the boundary) or `--force` (kill the process group) |
 
@@ -104,8 +105,8 @@ language in `OPERATOR.md`).
 ## Main-agent skills (invoked in-session, not MCP tools)
 
 The main agent also has codex **skills** under `.agents/skills/`:
-`initialize` (first-run setup), `elaboration` (the strategy synthesis the main
-agent reasons over to set direction), `human-summary`, and `write-paper`. These
+`initialize` (first-run setup), `elaboration` (the strategy synthesis),
+`consult` (the strategy consult), `human-summary`, and `write-paper`. These
 orchestrate the tools and CLI above; see `operating-guide.md` for how they fit the
 lifecycle.
 

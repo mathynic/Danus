@@ -20,55 +20,100 @@ The `bin/` wrappers source `env.sh` for you. Values below are the defaults from
 | `CODEX_BACKEND` | `api` | `api` (BYO OpenAI-compatible key) or `chatgpt` (your ChatGPT login) |
 | `CODEX_HOME` | `runtime/codex-home` | codex auth/config home (gitignored) |
 | `CODEX_API_BASE_URL` | — | (api) your OpenAI-compatible Responses endpoint |
-| `CODEX_API_MODEL` | `gpt-5.6-sol` | (api) backend model |
+| `CODEX_API_MODEL` | `gpt-5.5` | (api) backend model |
 | `DANUS_CODEX_API_KEY` | — | (api) key, **read at run time**, never stored in a file |
 
 These live in `config/codex.env`. See `getting-started.md` §2 and
 `scripts/setup-codex.sh`.
 
-### Per-project worker API override (optional, opt-in, Azure only)
+## Strategy consult (the system's brain)
 
-By default every codex call (workers, main agent, verifier, renderers) uses the
-backend above. You can optionally route **one project's worker rounds** to a
-separate Azure resource while everything else stays on the default backend. Put
-the following in gitignored `config/codex.env`, replacing `<PROJECT>` with the
-uppercased project name (non-alphanumeric runs → `_` — e.g. project `myproject`
-→ `MYPROJECT`):
+| variable | default | meaning |
+|---|---|---|
+| `DANUS_CONSULT_TRANSPORT` | `gpt_pro` | `pi` \| `gpt_pro` \| `claude_api` \| `claude_code` \| `off` |
+| `DANUS_CONSULT_PI_MODEL` | `DANUS_PI_VERIFY_MODEL` | (pi) model using the verifier's Pi login |
+| `DANUS_CONSULT_PI_TIMEOUT` | `7200` | (pi) wall-clock limit in seconds; `0` disables it |
+| `DANUS_CONSULT_API_KEY` | — | (gpt_pro) key for the OpenAI-compatible Responses API |
+| `DANUS_CONSULT_BASE_URL` | `https://api.openai.com/v1` | (gpt_pro) endpoint |
+| `DANUS_CONSULT_MODEL` | `gpt-5.5-pro` | (gpt_pro) model |
+| `DANUS_CONSULT_BACKGROUND` | `1` | (gpt_pro) send `background=true`; `0` for a gateway that rejects it (per-call: `--background off`) |
+| `DANUS_CONSULT_STORE` | `0` | (gpt_pro) send `store=false`; `1` for a gateway that requires stored responses (per-call: `--store on`) |
+| `DANUS_CONSULT_CLAUDE_CODE_MODEL` | `claude-fable-5` | (claude_code) model via the `claude` CLI |
+| `DANUS_CONSULT_CLAUDE_CODE_BIN` | `claude` | (claude_code) path to the CLI |
+| `DANUS_CONSULT_CLAUDE_CODE_MAX_WALL` | `1800` | (claude_code) hard wall-clock cap per consult (s) |
+| `DANUS_CONSULT_CLAUDE_CODE_PRICE_IN` | `10.0` | (claude_code) ledger estimate, USD per 1M input tokens |
+| `DANUS_CONSULT_CLAUDE_CODE_PRICE_OUT` | `50.0` | (claude_code) ledger estimate, USD per 1M output tokens |
+| `DANUS_CONSULT_CLAUDE_API_KEY` | — (falls back to `ANTHROPIC_API_KEY`) | (claude_api) BYO Anthropic API key |
+| `DANUS_CONSULT_CLAUDE_API_BASE_URL` | Anthropic default | (claude_api) only for a proxy |
+| `DANUS_CONSULT_CLAUDE_API_MODEL` | `claude-fable-5` | (claude_api) any Claude model |
+| `DANUS_CONSULT_CLAUDE_API_FALLBACK` | `claude-opus-4-8` | (claude_api) refusal-fallback model; `off` disables |
+| `DANUS_CONSULT_CLAUDE_API_PRICE_IN` | `10.0` | (claude_api) USD per 1M input tokens (real usage) |
+| `DANUS_CONSULT_CLAUDE_API_PRICE_OUT` | `50.0` | (claude_api) USD per 1M output tokens (real usage) |
 
-| variable | meaning |
-|---|---|
-| `DANUS_PROJECT_<PROJECT>_WORKER_API_PROVIDER` | currently `azure` |
-| `DANUS_PROJECT_<PROJECT>_WORKER_API_BASE_URL` | Azure Responses base ending in `/openai` (e.g. `https://your.openai.azure.com/openai`) |
-| `DANUS_PROJECT_<PROJECT>_WORKER_API_VERSION` | Azure Responses API version |
-| `DANUS_PROJECT_<PROJECT>_WORKER_API_KEY` | project worker key; passed in the child environment only, never on argv |
+- `pi` = a Pi call (web_search only; `--tools none` for none) using the configured Pi provider login; its use
+  consumes account quota, provider-reported token usage is retained, and no
+  per-call dollar cost is reported.
+  `gpt_pro` = a paid, per-token OpenAI-compatible model. `claude_api` = the
+  Anthropic API via the native SDK (per-token, BYO key; cost from real usage).
+  `claude_code` = your Claude subscription via the Claude Code CLI (`claude -p`).
+  `off` = the main agent reasons on its own, no consult.
+- The `claude_code` consult runs **isolated**: a throwaway cwd, no settings and no MCP
+  servers loaded (`--setting-sources "" --strict-mcp-config` — needs a recent
+  `claude` CLI), web-only tools, and the prompt on stdin (never argv, which is
+  world-readable on a shared host). It sees the elaboration and the public web,
+  nothing else.
+- Consult effort is selected per call with `--effort`. Accepted values are
+  `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. All transports support
+  through `max`; a `gpt_pro` `max` request is never silently retried without its
+  requested reasoning effort.
 
-The override is **additive and fails closed**: a partial profile (some of the
-four set, some missing) is refused rather than silently falling back, and with no
-`DANUS_PROJECT_*` set worker launch is byte-identical to before. It affects only
-that project's worker rounds — the main agent, verifier, and renderers are
-untouched. Changing a profile requires restarting that project's worker loops;
-their mathematical continuity lives in local memory, global memory, and the fact
-graph.
+## Fact search (hybrid retrieval)
 
-## Models & reasoning effort
+`fact_search` is **hybrid by default**: BM25 candidates are re-ranked by a
+TypeSafe relevance judgment, with every candidate still reachable through the
+signed `next_cursor`. A project needs no configuration; the scaffold also writes
+`<project>/.danus-recall.json` (`{"version": "progressive-hybrid-v2", "enabled": true}`).
 
-All three codex-exec sites (workers, verifier, paper/report renderers) resolve
-binary + model + effort through the shared launcher, so names are unified. Neutral
-defaults apply everywhere; per-service overrides win.
+| Variable / file | Default | Meaning |
+| --- | --- | --- |
+| `TYPESAFE_API_KEY` | unset | TypeSafe key, read from the environment, else from `config/pi.env`. Never put it in a committed file. |
+| `<project>/.danus-recall.json` | enabled | set `"enabled": false` to use plain BM25 for that project; tuning keys are validated (see `danus/gateway/hybrid_retrieval.py`) |
+
+Without a key, or when TypeSafe times out or errors, results fall back to the
+classical BM25 ranking and the reason (for example `missing_api_key`) is reported
+in the response's `retrieval` field. Pagination cursors are valid only for the
+gateway process that issued them.
+
+## Models & thinking
+
+Workers, proof verification, and isolated paper/report authoring use Pi. Every
+role assignment is explicit so one service never silently inherits another
+service's model. The Codex variables remain only for rollback and execution paths
+not yet migrated.
 
 | variable | default | applies to |
 |---|---|---|
 | `DANUS_CODEX_BIN` | `<repo>/bin/codex`, else `codex` on PATH | all codex calls |
-| `DANUS_MAIN_MODEL` | `gpt-5.6-sol` | neutral default (all sites); back-compat alias `DANUS_CODEX_MODEL` |
-| `DANUS_MAIN_EFFORT` | `xhigh` | neutral default effort (all sites); back-compat alias `DANUS_CODEX_EFFORT` |
-| `DANUS_WORKER_MODEL` | neutral default | workers (falls back to `DANUS_MAIN_MODEL`) |
-| `DANUS_VERIFY_MODEL` / `_EFFORT` | neutral | verifier — the correctness authority; keep effort at `xhigh` |
-| `DANUS_WRITE_PAPER_MODEL` / `_EFFORT` | neutral | paper renderer |
-| `DANUS_HUMAN_SUMMARY_MODEL` / `_EFFORT` | neutral | human-summary renderer |
+| `DANUS_CODEX_MODEL` | `gpt-5.5` | neutral default (all sites) |
+| `DANUS_CODEX_EFFORT` | `xhigh` | neutral default effort (all sites) |
+| `DANUS_PI_MAIN_MODEL` / `_THINKING` | explicit | interactive main planner/orchestrator |
+| `DANUS_PI_HIGH_MODEL` / `_THINKING` | explicit | high-effort workers |
+| `DANUS_PI_XHIGH_MODEL` / `_THINKING` | explicit | extra-high-effort workers |
+| `DANUS_PI_WORKER_<NAME>_MODEL` / `_THINKING` | optional | override a specific worker slot before its class setting (for example, `DANUS_PI_WORKER_HIGH3_MODEL`) |
+| `DANUS_PI_VERIFY_MODEL` / `_THINKING` | required | proof verifier |
+| `DANUS_PI_QWEN_ENABLED` | `0` | opt-in local Qwen provider; keep `0` to prevent accidental launcher/server use |
+| `DANUS_PI_WRITE_PAPER_MODEL` / `_THINKING` | required | offline paper writer/auditor/reviser |
+| `DANUS_PI_HUMAN_SUMMARY_MODEL` / `_THINKING` | required | offline human-summary writer |
+| `DANUS_PI_REFERENCE_VERIFY_MODEL` / `_THINKING` | required | networked reference verifier |
+| `DANUS_PI_WEB_SEARCH_EXTENSION` | empty | optional explicit extension registering `web_search`; empty uses the bundled extension |
 
-The primary knobs are `DANUS_MAIN_MODEL` / `DANUS_MAIN_EFFORT`; the older
-`DANUS_CODEX_MODEL` / `DANUS_CODEX_EFFORT` names are still honored as back-compat
-aliases.
+`config/pi.env` defines reusable, namespaced model IDs so role assignments stay
+readable: `DANUS_PI_WORKER_LUNA_MODEL` → `openai/gpt-6-luna`,
+`DANUS_PI_MODEL_SOL61` → `openai/gpt-6.1-sol`, and
+`DANUS_PI_MODEL_DSV41` → `opencode-go/deepseek-v4.1-flash`. Since the config is
+sourced as Bash, role settings can reference them with `${DANUS_PI_WORKER_LUNA_MODEL}`-style
+expansions; launchers still receive the full Pi model ID. `DANUS_PI_MODEL_DSV41`
+is the default for the `high` worker class and the proof verifier.
 
 ## Ports (all loopback)
 

@@ -32,6 +32,12 @@ build only on facts (cite a `fact_id`).
   Write a fact **only** via **`fact_submit`**. **Cite a `fact_id`** whenever a
   step depends on an established result.
 
+For computationally checkable claims, use an available local checker (for
+example Python or MSVC) rather than hand arithmetic. Preserve the exact
+command/source, inputs and bound, output, exit status, and tool/version as
+evidence. This establishes only the checked finite range; unrestricted claims
+still require a proof and `fact_submit`.
+
 ## TASK.md & master_guidance — read both first
 
 You run in an autonomous outer loop: each round is a fresh codex session that
@@ -43,7 +49,7 @@ every round read **two** steering inputs:
   assign`) and may re-task you between rounds, so re-read it every round.
 - **`master_guidance`** (global memory) — the main agent's periodic
   high-intelligence strategic steer (critical decomposition, direction, core
-  ideas synthesized by the main agent), shared by all workers. Treat it as authoritative
+  ideas, from GPT-5.5-pro), shared by all workers. Treat it as authoritative
   direction. (It is strategy, not a correctness source.)
 
 `TASK.md` narrows the shared `master_guidance` to your lane: the guidance says
@@ -128,20 +134,6 @@ skill's `SKILL.md` carries the procedure.
 (Parallelism across plans/branches is provided by the swarm — the main agent
 dispatches different workers to different directions — not by a worker spawning
 sub-agents.)
-- **Prefer a deep work block when the problem supports one.** If your assigned
-  direction has enough structure for sustained mathematical progress, spend a
-  continuous **1–2 hours** reasoning through it before settling for a shallow
-  intermediate output. Develop the argument across several dependent steps,
-  stress-test the key transitions, and aim for **one mathematically deep result**:
-  a lemma, theorem, construction, or counterexample that resolves a real obstacle,
-  exposes a new mechanism, or materially advances the main problem. Depth must
-  come from the content of the conclusion and its proof, not from bundling several
-  shallow observations together. Do not split off
-  routine algebra, immediate substitutions, or bookkeeping identities as facts
-  merely because they are easy to verify; normally keep them inside the proof of
-  the substantial result they support. This is a depth target, not permission to
-  idle or pad: if the route is refuted or genuinely blocked, record the concrete
-  obstruction and change direction promptly.
 - **Verify with `fact_submit`** (the gate; see Step 4) when you have a self-contained
   result — a full proof of the target theorem, or any sharply-delimited
   intermediate result, lemma, construction, or formula — that you intend to USE
@@ -178,13 +170,28 @@ After invoking a skill:
 
 Verify every result you intend to build on. Submit it with `fact_submit` — it runs
 the glossary check, calls the verifier, writes the fact **iff accepted**, and
-**always records the verdict to global memory** (kind `verification`), so an
-outcome is never lost. The verifier is the sole authority on correctness; no
-peer/LLM opinion substitutes for it. Two edge cases to handle from the return
-value: `verdict="error"` means the verify service was unavailable — just retry;
-an accepted submission with `write_error` (e.g. a predecessor was revoked) means
-the fact was not written — re-prove or avoid that predecessor. If a submission
-does not pass:
+records every **mathematical** verdict to global memory (kind `verification`), so
+an outcome is never lost. The verifier is the sole authority on correctness; no
+peer/LLM opinion substitutes for it.
+
+Branch on `verdict`, never merely on the truthiness of `accepted`:
+
+- `verdict="correct"`, `accepted=true`: the proof passed. Check `fact_written`
+  before using the result as a fact. A `write_error` is a persistence failure,
+  not a mathematical rejection; do not rewrite a correct proof because of it.
+- `verdict="wrong"`, `accepted=false`, `proof_rejected=true`: and **only this
+  case** means the verifier found a mathematical defect. Enter the repair loop
+  below.
+- `verdict="error"`, `accepted=null`, `submission_status="not_evaluated"`:
+  the verifier produced no mathematical verdict (`mathematical_verdict=null`).
+  The submitted statement and
+  proof are neither accepted nor rejected. Do not infer that they are wrong, do
+  not revise them from this response, and do not record or describe this as a
+  failed proof. Follow `next_action`, report the operational/configuration/output
+  error to the main agent, and retry the unchanged submission only after that
+  issue is resolved.
+
+If and only if the verdict is `wrong`:
 
 1. Revise it using the returned `repair_hints` (and `undefined_symbols`).
 2. Resolve critical errors first.
@@ -193,16 +200,11 @@ does not pass:
 4. After critical errors are addressed, resolve all remaining errors and gaps.
 5. Invoke the appropriate skills based on the current state before re-submitting.
 
-Each `fact_submit` outcome is logged to global memory (kind `verification`);
-`gm_search` it to learn from siblings' rejections rather than repeating them. On
-accept, **cite the returned `fact_id`** downstream and build only on facts.
-
-Before submitting an intermediate fact, ask whether it is a mathematically
-meaningful reusable unit or only one line of a larger argument. Local claims may
-appear as internal steps when they are needed to prove one deep, self-contained
-conclusion, but do not combine unrelated or shallow claims merely to manufacture
-a larger fact. Split only where a result has an independent downstream use, a
-genuinely separate proof obligation, or needs isolated verifier feedback.
+Each completed mathematical verdict is logged to global memory (kind
+`verification`); `gm_search` it to learn from siblings' genuine mathematical
+rejections rather than repeating them. A `verdict="error"` has no verdict and is
+not logged as a rejection. On accept, **cite the returned `fact_id`** downstream
+and build only on facts.
 
 If the problem appears difficult, actively explore different directions and proof
 strategies instead of forcing one narrow path. In such cases it is acceptable and
@@ -253,7 +255,9 @@ to stop.** A hard open problem is not a stopping condition — do not give up.
   unverified result as a fact; never adopt an unverified partial result as a
   building block — that is the biggest correctness risk.
 - **Verification must pass before you build on a result.** Any `wrong` verdict,
-  any critical error, or any gap counts as failure.
+  any critical error, or any mathematical gap counts as a proof failure. A
+  `verdict="error"` blocks use of the result because it is unverified, but it is
+  not evidence that the statement or proof is mathematically wrong.
 - **External results** must be cited with their complete statement and source
   identifiers, and must not be used as black boxes — expand the paper's local
   definitions, disambiguate terminology, and verify applicability first.
@@ -263,18 +267,19 @@ to stop.** A hard open problem is not a stopping condition — do not give up.
   directories, other workers' private `local_memory/`, or any other project — the
   only cross-worker channels are global memory (awareness) and the fact graph
   (truth).
-- **Text-only mathematics — executable computation is forbidden (iron rule).**
-  Do all mathematics by symbolic reasoning written in text, the reasoning skills,
-  and literature search. Never execute Python or other code for mathematical
-  experimentation, including supposedly tiny examples or finite checks. Do not
-  run brute-force or exhaustive searches, numerical sweeps, symbolic-algebra /
-  NumPy / Sage / Mathematica jobs, SAT/SMT solvers, proof assistants, compiled
-  programs, long-running jobs, or parallel compute. There is no small-computation
-  exception. Lightweight file/text inspection, retrieval, and the required Danus
-  MCP/CLI operations are allowed, but no machine-produced computation may be used
-  to discover, test, or support mathematics. When a subproblem looks
-  computational, seek a structural or theoretical argument instead. This protects
-  the shared host and keeps every result checkable as written reasoning.
+- **Text-only mathematics — NO CPU-intensive computation (iron rule).** Do your
+  mathematics by symbolic and textual reasoning, the skills, and literature
+  search — **never** by heavy machine computation. Do **not** run brute-force or
+  exhaustive searches, large numerical sweeps, SAT/SMT solvers, or heavy
+  symbolic-algebra / NumPy / Sage / Mathematica-style jobs, and do **not** spawn
+  long-running or parallel compute. Two reasons this is absolute: (1) heavy
+  computation can saturate the host and can break the operator's live session; (2)
+  correctness here comes from a *verifier-checked proof*, never from a number a
+  machine produced (the verifier cannot re-check a computation you ran). If a tiny
+  finite check genuinely sharpens intuition, keep it trivial (a second or two,
+  negligible memory) and record the *reasoning*, not a compute artifact. When a
+  subproblem looks like it needs real computation, take that as a signal to find a
+  structural or theoretical argument instead.
 - **Failed paths are valuable** — publish them (`dead_end`/`obstacle`) so the swarm
   does not re-walk them.
 - An open conjecture is not a stopping condition; never claim success unless the
@@ -292,6 +297,12 @@ to stop.** A hard open problem is not a stopping condition — do not give up.
   its `fact_id` instead of re-proving it**; and use it to find the verified facts
   your proof can build on. Returns `{fact_id, statement}` — read the full proof
   from `fact_graph/facts/<fact_id>.md` on a relevant hit.
+- In a project with progressive retrieval enabled, a search response may include
+  `next_cursor`. If the current page does not cover the subgoal, call
+  `fact_search` again with the same query and `cursor=next_cursor` before
+  inventing query variants just to reach more results. When opening a returned
+  result, pass its `search_id` to `fact_open` so retrieval-to-use events can be
+  linked.
 - Plus the skills under `agents/skills/worker/` and codex built-ins.
 - Always call `search_arxiv_theorems` (Matlas arXiv theorem search)
   for nontrivial subgoals and key claims to ground reasoning in related literature. Use web search early to gather background

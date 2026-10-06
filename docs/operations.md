@@ -62,12 +62,15 @@ bash scripts/check-codex.sh     # one live codex ping + scan recent logs for API
     ok   python dep: mcp
     ok   python pkg: danus (importable from any cwd)
     ok   python deps: fastapi/uvicorn/pydantic
+    ok   python dep: openai (gpt_pro consult)
+    ok   python dep: anthropic (claude_api consult)
     ok   node: .../runtime/node22/bin/node
     ok   codex: codex-cli 0.142.5
     ok   codex login ok (/home/you/codex-home)
     ok   verify service up :8091 (ours)
     warn no pdflatex on PATH (write-paper PDF render needs it; set TEX_ENGINE or install TeX)
     ok   chrome: /usr/bin/chromium-browser (human-summary PDF)
+  consult transport: gpt_pro
   done.
   ```
 
@@ -75,6 +78,19 @@ bash scripts/check-codex.sh     # one live codex ping + scan recent logs for API
   lines read `codex backend: api provider configured` + `codex API live ping ok`.)
 - `check-codex.sh` exits `0` if the backend answered; history in
   `runtime/logs/codex-health.jsonl`. Use it when workers/verify show API errors.
+
+The verifier health response also reports the effective `model`, `thinking` level,
+and serving `pid`. `danus validate --check-services` compares that model with
+`DANUS_PI_VERIFY_MODEL`, catching a stale verifier process after configuration
+changes. Each request writes `runtime/verify-runs/<run-id>/log.md` with the exact
+command, start/end timestamps, duration, return code, and timeout status. Restart
+the verifier after changing its assignment:
+
+```bash
+bash scripts/services.sh down verify
+bash scripts/services.sh up verify
+curl -s http://127.0.0.1:8091/health
+```
 
 ## Recovery after a host restart
 
@@ -96,6 +112,8 @@ provider), clears stale pidfiles, **replays the `runtime/run/autostart` manifest
 danus status <project>          # per-worker liveness + round + last activity
 danus start  <project>          # (re)launch the worker loop(s); resumes from memory
 danus stop   <project>          # graceful: finish the round, then exit
+# supervised pilot only: cap this launch without changing the global default
+danus start  <project> --max-rounds 3
 danus stop   <project> --force  # kill the process group now
 ```
 
@@ -104,6 +122,9 @@ danus stop   <project> --force  # kill the process group now
   kills a live codex child.
 - `status` shows a `stuck?` soft signal when a running round exceeds ~1.5× the hard
   timeout — investigate (often a flaky backend); decide stop/restart.
+- `DANUS_MAX_ROUNDS=0` remains the normal unlimited default. Use `start --max-rounds`
+  or a temporary environment override for bounded pilots; do not commit a pilot
+  cap to deployment configuration.
 
 ## Unattended operation (examples, not core)
 

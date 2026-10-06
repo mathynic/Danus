@@ -11,15 +11,19 @@
 #   2) Python venv + deps -> runtime/venv             (mcp/fastapi/uvicorn/pydantic/openai/anthropic
 #                                                      + the danus package itself, editable)
 #   3) codex CLI          -> runtime/codex-npm        (npm @openai/codex)
-#   4) node skill deps    -> human-summary/node_modules (markdown-it/katex, soft)
-#   5) writes runtime/runtime.env (machine paths read by scripts/env.sh)
-#   6) if config/codex.env holds a real BYO key, writes the codex model_provider
+#   4) Pi CLI             -> runtime/pi-npm           (pinned npm package)
+#   5) Pi extension deps  -> .pi/extensions/danus-tools/node_modules
+#   6) node skill deps    -> human-summary/node_modules (markdown-it/katex, soft)
+#   7) writes runtime/runtime.env (machine paths read by scripts/env.sh)
+#   8) configures keyless local-Qwen metadata under runtime/pi-agent
+#   9) if config/codex.env holds a real BYO key, writes the codex model_provider
 # =============================================================================
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DANUS_ROOT="$(cd "$HERE/.." && pwd)"
 RT="$DANUS_ROOT/runtime"
-NODE_VERSION="${NODE_VERSION:-v22.14.0}"
+NODE_VERSION="${NODE_VERSION:-v22.23.2}"
+PI_VERSION="${DANUS_PI_VERSION:-1.0.4}"
 ARCH="$(uname -m)"; case "$ARCH" in x86_64) NARCH=x64;; aarch64|arm64) NARCH=arm64;; *) NARCH=x64;; esac
 mkdir -p "$RT/logs"
 log(){ printf '[bootstrap] %s\n' "$*"; }
@@ -29,15 +33,27 @@ NICE="nice -n19"; command -v ionice >/dev/null 2>&1 && NICE="ionice -c3 $NICE"
 
 # --- 1) Node 22 -------------------------------------------------------------
 NODE_DIR="$RT/node22"
-if [ -x "$NODE_DIR/bin/node" ]; then
-  log "node present: $("$NODE_DIR/bin/node" --version)"
+INSTALLED_NODE_VERSION=""
+[ -x "$NODE_DIR/bin/node" ] && INSTALLED_NODE_VERSION="$("$NODE_DIR/bin/node" --version 2>/dev/null || true)"
+if [ "$INSTALLED_NODE_VERSION" = "$NODE_VERSION" ]; then
+  log "node present: $INSTALLED_NODE_VERSION"
 else
+  [ -n "$INSTALLED_NODE_VERSION" ] && log "upgrading node $INSTALLED_NODE_VERSION -> $NODE_VERSION"
   log "installing Node $NODE_VERSION ($NARCH) -> $NODE_DIR"
   TARBALL="node-$NODE_VERSION-linux-$NARCH.tar.xz"
   $NICE curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/$TARBALL" -o "$RT/$TARBALL" || true
   [ -s "$RT/$TARBALL" ] || { log "FATAL: could not download node (set NODE_VERSION / check network)"; exit 1; }
-  mkdir -p "$NODE_DIR"
-  tar -xJf "$RT/$TARBALL" -C "$NODE_DIR" --strip-components=1
+  NODE_STAGE="$RT/.node22-$NODE_VERSION-stage"
+  case "$NODE_STAGE" in "$RT"/.node22-*-stage) ;; *) log "FATAL: unsafe node staging path"; exit 1;; esac
+  rm -rf -- "$NODE_STAGE"
+  mkdir -p "$NODE_STAGE"
+  tar -xJf "$RT/$TARBALL" -C "$NODE_STAGE" --strip-components=1
+  [ -x "$NODE_STAGE/bin/node" ] || { log "FATAL: staged node runtime is incomplete"; exit 1; }
+  [ "$("$NODE_STAGE/bin/node" --version)" = "$NODE_VERSION" ] \
+    || { log "FATAL: staged node version mismatch"; exit 1; }
+  case "$NODE_DIR" in "$RT"/node22) ;; *) log "FATAL: unsafe node runtime path"; exit 1;; esac
+  rm -rf -- "$NODE_DIR"
+  mv "$NODE_STAGE" "$NODE_DIR"
   rm -f "$RT/$TARBALL"
   log "node installed: $("$NODE_DIR/bin/node" --version)"
 fi
@@ -99,7 +115,49 @@ else
   [ -n "$CODEX_JS" ] || { log "FATAL: codex.js not found after install"; exit 1; }
 fi
 
-# --- 4) node skill deps (human-summary: markdown-it + katex) ---------------
+# --- 4) pinned Pi CLI -------------------------------------------------------
+PI_NPM="$RT/pi-npm"
+PI_JS="$PI_NPM/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+INSTALLED_PI_VERSION=""
+if [ -f "$PI_JS" ]; then
+  INSTALLED_PI_VERSION="$("$NODE_DIR/bin/node" "$PI_JS" --version 2>/dev/null || true)"
+fi
+if [ "$INSTALLED_PI_VERSION" = "$PI_VERSION" ]; then
+  log "pi present: $INSTALLED_PI_VERSION"
+else
+  log "installing pinned @earendil-works/pi-coding-agent@$PI_VERSION -> $PI_NPM"
+  mkdir -p "$PI_NPM"
+  $NICE "$NODE_DIR/bin/npm" install --prefix "$PI_NPM" --cache "$RT/npm-cache" \
+    --save-exact --ignore-scripts --no-fund --no-audit \
+    "@earendil-works/pi-coding-agent@$PI_VERSION" >/dev/null 2>&1 \
+    || { log "FATAL: npm install pi coding agent failed"; exit 1; }
+  [ -f "$PI_JS" ] || { log "FATAL: Pi CLI not found after install"; exit 1; }
+  INSTALLED_PI_VERSION="$("$NODE_DIR/bin/node" "$PI_JS" --version 2>/dev/null || true)"
+  [ "$INSTALLED_PI_VERSION" = "$PI_VERSION" ] \
+    || { log "FATAL: expected Pi $PI_VERSION, found ${INSTALLED_PI_VERSION:-unknown}"; exit 1; }
+fi
+
+# --- 5) pinned Pi extension runtime dependencies ---------------------------
+DANUS_TOOLS_EXT="$DANUS_ROOT/.pi/extensions/danus-tools"
+MCP_SDK_VERSION="1.30.0"
+INSTALLED_MCP_SDK="$(
+  cd "$DANUS_TOOLS_EXT" 2>/dev/null \
+    && "$NODE_DIR/bin/node" -p \
+      "require('./node_modules/@modelcontextprotocol/sdk/package.json').version" 2>/dev/null \
+    || true
+)"
+if [ "$INSTALLED_MCP_SDK" = "$MCP_SDK_VERSION" ]; then
+  log "danus-tools extension deps present: MCP SDK $INSTALLED_MCP_SDK"
+else
+  [ -f "$DANUS_TOOLS_EXT/package-lock.json" ] \
+    || { log "FATAL: danus-tools package lock is missing"; exit 1; }
+  log "installing pinned danus-tools extension runtime dependencies"
+  ( cd "$DANUS_TOOLS_EXT" \
+    && $NICE "$NODE_DIR/bin/npm" ci --omit=dev --ignore-scripts --no-fund --no-audit ) \
+    >/dev/null 2>&1 || { log "FATAL: npm ci for danus-tools failed"; exit 1; }
+fi
+
+# --- 6) node skill deps (human-summary: markdown-it + katex) ---------------
 HS="$DANUS_ROOT/.agents/skills/human-summary"
 if [ -d "$HS" ] && [ ! -d "$HS/node_modules/katex" ]; then
   log "installing human-summary node deps (markdown-it/katex)"
@@ -107,18 +165,24 @@ if [ -d "$HS" ] && [ ! -d "$HS/node_modules/katex" ]; then
     || log "WARN: human-summary npm install failed (PDF render needs it)"
 fi
 
-# --- 5) write runtime/runtime.env (machine paths for scripts/env.sh) -------
+# --- 7) write runtime/runtime.env (machine paths for scripts/env.sh) -------
 cat > "$RT/runtime.env" <<ENV
 # Auto-generated by scripts/bootstrap.sh — machine-derived paths. Do not edit by
 # hand (re-run bootstrap). Sourced by scripts/env.sh after config/danus.env.
 export DANUS_NODE=$NODE_DIR/bin/node
 export DANUS_NODE_BIN=$NODE_DIR/bin
 export DANUS_CODEX_JS=$CODEX_JS
+export DANUS_PI_JS=$PI_JS
+export DANUS_PI_NPM=$PI_NPM
 export DANUS_VENV=$VENV
 ENV
 log "wrote $RT/runtime.env"
 
-# --- 6) codex backend = your BYO API key (config/codex.env) ------------------
+# --- 8) Pi local-provider metadata (OAuth remains interactive/local) --------
+bash "$DANUS_ROOT/scripts/setup-pi.sh" configure 2>&1 | sed 's/^/[bootstrap] /' \
+  || { log "FATAL: could not configure the Pi local provider"; exit 1; }
+
+# --- 9) codex backend = your BYO API key (config/codex.env) ------------------
 # Writes the model_provider into $CODEX_HOME/config.toml (no ChatGPT login).
 # Guard: only if config/codex.env exists with a real (non-placeholder) key.
 . "$DANUS_ROOT/scripts/env.sh" >/dev/null 2>&1 || true
@@ -135,5 +199,7 @@ fi
 log "done. Next:"
 log "  1) cp config/danus.env.example config/danus.env   # and edit (optional)"
 log "  2) cp config/codex.env.example config/codex.env    # fill BYO endpoint + key"
-log "  3) bash scripts/check-codex.sh                     # confirm the codex API is reachable"
-log "  4) bash scripts/doctor.sh                          # full health check"
+log "  3) bash scripts/setup-pi.sh login                  # if Pi OAuth is not already active"
+log "  4) bash scripts/check-pi.sh                        # Pi auth/model/server readiness"
+log "  5) bash scripts/check-codex.sh                     # legacy rollback-path health"
+log "  6) bash scripts/doctor.sh                          # full health check"

@@ -1,6 +1,6 @@
 """Offline tests for danus.write_paper.server — the four MCP tools.
 
-Monkeypatches ``server.driver.run_codex`` with a fake CompletedProcess (no codex,
+Monkeypatches ``server.driver.run_agent`` with a fake CompletedProcess (no Pi,
 no network, no API). Verifies: paper_write writes main.tex + parses [GAP:] +
 returns a small dict; a nonzero codex exit yields status != ok and writes nothing
 (no false success); reference_audit returns findings and writes no main.tex;
@@ -16,6 +16,8 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from danus.write_paper import server
 
 from ._fixtures import EXAMPLE_PROJECT, env, temp_project, write_ledger, write_main_tex
@@ -23,33 +25,33 @@ from ._fixtures import EXAMPLE_PROJECT, env, temp_project, write_ledger, write_m
 
 @contextmanager
 def _fake_codex(stdout="", returncode=0, stderr="", raise_exc=None):
-    """Replace server.driver.run_codex with a stub returning a CompletedProcess."""
-    orig = server.driver.run_codex
+    """Replace server.driver.run_agent with a stub returning a CompletedProcess."""
+    orig = server.driver.run_agent
 
-    def fake(prompt, *, model, effort, timeout=0, networked=False, gateway_role="verifier"):
+    def fake(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier"):
         if raise_exc is not None:
             raise raise_exc
         return subprocess.CompletedProcess(args=["fake"], returncode=returncode,
                                            stdout=stdout, stderr=stderr)
 
-    server.driver.run_codex = fake
+    server.driver.run_agent = fake
     try:
         yield
     finally:
-        server.driver.run_codex = orig
+        server.driver.run_agent = orig
 
 
 @contextmanager
 def _fake_codex_seq(outputs):
-    """Replace server.driver.run_codex with a stub that returns a SEQUENCE of stdout
+    """Replace server.driver.run_agent with a stub that returns a sequence of stdout
     values across successive calls (for the reviser's compile-retry re-drives). Each
     element is either a stdout str (returncode 0) or an (stdout, returncode, stderr)
     tuple. The last element is repeated if more calls arrive. Captures the prompts
     it was driven with in ``.prompts``."""
-    orig = server.driver.run_codex
+    orig = server.driver.run_agent
     calls = {"n": 0, "prompts": []}
 
-    def fake(prompt, *, model, effort, timeout=0, networked=False, gateway_role="verifier"):
+    def fake(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier"):
         calls["prompts"].append(prompt)
         i = min(calls["n"], len(outputs) - 1)
         calls["n"] += 1
@@ -60,11 +62,11 @@ def _fake_codex_seq(outputs):
             out, rc, err = item, 0, ""
         return subprocess.CompletedProcess(args=["fake"], returncode=rc, stdout=out, stderr=err)
 
-    server.driver.run_codex = fake
+    server.driver.run_agent = fake
     try:
         yield calls
     finally:
-        server.driver.run_codex = orig
+        server.driver.run_agent = orig
 
 
 @contextmanager
@@ -528,7 +530,9 @@ def test_project_resolution_by_name():
         shutil.copytree(EXAMPLE_PROJECT, proj)
         write_main_tex(proj)
         write_ledger(proj)
-        with env(DANUS_AGENTS_ROOT=root, DANUS_PROJECT_DIR=None):
+        with env(DANUS_AGENTS_ROOT=root, DANUS_PROJECT_DIR=None,
+                 DANUS_PI_WRITE_PAPER_MODEL="local-qwen/test-author",
+                 DANUS_PI_WRITE_PAPER_THINKING="low"):
             with _fake_codex(stdout="FINDINGS: ok", returncode=0):
                 out = server.reference_audit(project="odd_sum")
             assert out["status"] == "ok"
@@ -570,24 +574,22 @@ def test_paper_write_leak_gate_allows_paper_vocabulary():
         assert Path(out["tex_path"]).read_text(encoding="utf-8") == ok_tex
 
 
-def test_per_service_model_effort_are_independent():
-    # DANUS_WRITE_PAPER_* wins for write_paper; DANUS_HUMAN_SUMMARY_* wins for
-    # human_summary; both fall back to the neutral DANUS_CODEX_* — the two services
-    # are independently tunable.
+def test_per_service_pi_model_thinking_are_independent_and_required():
+    # Each Pi renderer has an explicit independent assignment; neither inherits
+    # a worker or neutral Codex model.
     from danus.human_summary import server as hs_server
 
-    with env(DANUS_WRITE_PAPER_MODEL="wp-model", DANUS_WRITE_PAPER_EFFORT="wp-eff",
-             DANUS_HUMAN_SUMMARY_MODEL="hs-model", DANUS_HUMAN_SUMMARY_EFFORT="hs-eff",
-             DANUS_CODEX_MODEL="neutral-model", DANUS_CODEX_EFFORT="neutral-eff"):
-        assert server._model() == "wp-model" and server._effort() == "wp-eff"
-        assert hs_server._model() == "hs-model" and hs_server._effort() == "hs-eff"
+    with env(DANUS_PI_WRITE_PAPER_MODEL="wp-model", DANUS_PI_WRITE_PAPER_THINKING="wp-thinking",
+             DANUS_PI_HUMAN_SUMMARY_MODEL="hs-model", DANUS_PI_HUMAN_SUMMARY_THINKING="hs-thinking",
+             DANUS_PI_REFERENCE_VERIFY_MODEL="ref-model", DANUS_PI_REFERENCE_VERIFY_THINKING="ref-thinking"):
+        assert server._model() == "wp-model" and server._thinking() == "wp-thinking"
+        assert hs_server._model() == "hs-model" and hs_server._thinking() == "hs-thinking"
+        assert server._reference_model() == "ref-model"
+        assert server._reference_thinking() == "ref-thinking"
 
-    # per-service unset → both fall back to the neutral DANUS_CODEX_*
-    with env(DANUS_WRITE_PAPER_MODEL=None, DANUS_WRITE_PAPER_EFFORT=None,
-             DANUS_HUMAN_SUMMARY_MODEL=None, DANUS_HUMAN_SUMMARY_EFFORT=None,
-             DANUS_CODEX_MODEL="neutral-model", DANUS_CODEX_EFFORT="neutral-eff"):
-        assert server._model() == "neutral-model" and server._effort() == "neutral-eff"
-        assert hs_server._model() == "neutral-model" and hs_server._effort() == "neutral-eff"
+    with env(DANUS_PI_WRITE_PAPER_MODEL=None):
+        with pytest.raises(RuntimeError, match="DANUS_PI_WRITE_PAPER_MODEL"):
+            server._model()
 
 
 _VERDICT_JSON = (
@@ -831,18 +833,18 @@ def test_reference_verify_uses_networked_path():
     # other tools must not. We capture the kwargs the driver is called with.
     captured = {}
 
-    def fake(prompt, *, model, effort, timeout=0, networked=False, gateway_role="verifier"):
+    def fake(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier"):
         captured["networked"] = networked
         captured["gateway_role"] = gateway_role
         return subprocess.CompletedProcess(args=["fake"], returncode=0, stdout=_VERDICT_JSON, stderr="")
 
     with temp_project(with_tex=True) as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
-        orig = server.driver.run_codex
-        server.driver.run_codex = fake
+        orig = server.driver.run_agent
+        server.driver.run_agent = fake
         try:
             server.reference_verify(findings="verify AC24")
         finally:
-            server.driver.run_codex = orig
+            server.driver.run_agent = orig
     assert captured == {"networked": True, "gateway_role": "verifier"}
 
 
@@ -1087,8 +1089,8 @@ def test_run_log_paper_write_needs_target_early_return():
         assert out["status"] == "needs_target"
         text = _read_run_log(out)
     # early return: no codex was driven -> the log says so, no prompt
-    assert "(no prompt — early return before codex was driven)" in text
-    assert "(no codex run)" in text
+    assert "(no prompt — early return before Pi was driven)" in text
+    assert "(no Pi run)" in text
     assert "needs_target: True" in text
 
 
@@ -1218,7 +1220,7 @@ def main() -> None:
     print("  [ok] build_app wires paper_write / reference_audit / reference_verify / paper_revise / paper_verify_math")
     test_main_module_runs_build_app()
     print("  [ok] __main__ builds the app and calls run() once")
-    test_per_service_model_effort_are_independent()
+    test_per_service_pi_model_thinking_are_independent_and_required()
     print("  [ok] DANUS_WRITE_PAPER_* vs DANUS_HUMAN_SUMMARY_* independent; both fall back to DANUS_CODEX_*")
     test_reference_audit_returns_findings_and_writes_no_tex()
     print("  [ok] reference_audit -> findings returned, main.tex untouched")

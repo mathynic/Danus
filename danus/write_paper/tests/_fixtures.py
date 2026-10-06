@@ -71,7 +71,12 @@ def temp_project(with_ledger: bool = True, with_tex: bool = False):
     """Copy the example project to a tempdir; yield its path. Seeds the ledger by
     default; optionally writes a minimal main.tex."""
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="write-paper-test-") as d:
+    with tempfile.TemporaryDirectory(prefix="write-paper-test-") as d, env(
+        DANUS_PI_WRITE_PAPER_MODEL="local-qwen/test-author",
+        DANUS_PI_WRITE_PAPER_THINKING="low",
+        DANUS_PI_REFERENCE_VERIFY_MODEL="local-qwen/test-reference",
+        DANUS_PI_REFERENCE_VERIFY_THINKING="low",
+    ):
         dst = Path(d) / "project"
         shutil.copytree(EXAMPLE_PROJECT, dst)
         if with_ledger:

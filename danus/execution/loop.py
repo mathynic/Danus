@@ -1,7 +1,7 @@
 """The per-worker autonomous outer loop — the round driver.
 
 Launched detached by ``danus start`` (``python -m danus.execution <worker_dir>``).
-Self-contained. Each round runs ONE ``codex exec`` session
+Self-contained. Each round runs ONE fresh Pi session
 whose internal control loop (worker.md + the worker skills) drives toward a full
 verified result — a round is *continue solving from persisted memory*, NOT one
 increment. The round ends when codex's session ends (its stopping rule, the
@@ -10,7 +10,7 @@ that resumes from memory. Stops on the ``.stop`` flag (graceful, at a round
 boundary), the project deadline, or a round backstop.
 
 Config:
-  - codex binary resolved via the shared ``danus.codex`` launcher
+  - harness binary resolved via the shared ``danus.harness`` launcher
     (``DANUS_CODEX_BIN`` / ``CODEX_BIN`` alias / PATH);
   - all config read at CALL time from env (matches core/gateway/verify).
 
@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -35,10 +34,9 @@ from pathlib import Path
 from typing import Optional
 
 from . import layout as L
-from . import scaffold
-from danus import codex
+from danus import harness
 
-_FACT_ID_RE = re.compile(r'"?fact_id"?\s*[:=]\s*"?([0-9a-f]{16})"?')
+_FACT_ID_CHARS = frozenset("0123456789abcdef")
 
 
 # --- the per-round prompt (continuation semantics; see worker.md) ----------- #
@@ -63,24 +61,37 @@ def kickoff(project: str, worker: str) -> str:
 
 # --- config (read at call time) -------------------------------------------- #
 
-# codex binary + model/effort defaults are resolved via the shared danus.codex
-# launcher (DANUS_CODEX_BIN / DANUS_MAIN_MODEL / DANUS_MAIN_EFFORT); the worker's
-# own model comes from DANUS_WORKER_MODEL (falls back to the neutral default).
+# binary + model/effort defaults are resolved via the shared danus.harness
+# launcher (DANUS_CODEX_BIN / DANUS_CODEX_MODEL / DANUS_CODEX_EFFORT).
 
 
 # --- small helpers --------------------------------------------------------- #
 
 def _read_role(wl: L.WorkerLayout) -> dict:
-    out = {"MODEL": codex.model("DANUS_WORKER_MODEL"),
-           "REASONING_EFFORT": "high", "ROLE": "high", "DANUS_AUTHOR": wl.name}
+    out = {"MODEL": harness.resolve_model(),
+           "THINKING": "high", "ROLE": "high", "DANUS_AUTHOR": wl.name}
+    parsed = {}
     rp = wl.role
     if rp.exists():
         for line in rp.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                out[k.strip()] = v.strip()
+                parsed[k.strip()] = v.strip()
+    out.update(parsed)
+    thinking = parsed.get("THINKING") or parsed.get("REASONING_EFFORT") or out["THINKING"]
+    out["THINKING"] = thinking
+    # Compatibility for old callers and worker homes not yet upgraded.
+    out["REASONING_EFFORT"] = thinking
     return out
+
+
+def _worker_identity(role: dict) -> dict:
+    return {
+        "harness": harness.PI,
+        "model": role["MODEL"],
+        "thinking": role.get("THINKING") or role.get("REASONING_EFFORT", "high"),
+    }
 
 
 def write_status(wl: L.WorkerLayout, **fields) -> None:
@@ -112,49 +123,91 @@ def _deadline_passed(project_dir: Path) -> bool:
 
 
 def _parse_last_fact_id(log_path: Path) -> Optional[str]:
+    """Read Pi JSONL and accept IDs only from successful fact_submit results."""
+
+    def find_fact_id(value) -> Optional[str]:
+        if isinstance(value, dict):
+            candidate = value.get("fact_id")
+            if (isinstance(candidate, str) and len(candidate) == 16
+                    and all(c in _FACT_ID_CHARS for c in candidate)):
+                return candidate
+            for nested in value.values():
+                found = find_fact_id(nested)
+                if found:
+                    return found
+        elif isinstance(value, list):
+            for nested in value:
+                found = find_fact_id(nested)
+                if found:
+                    return found
+        elif isinstance(value, str):
+            try:
+                decoded = json.loads(value)
+            except (json.JSONDecodeError, TypeError):
+                return None
+            if decoded != value:
+                return find_fact_id(decoded)
+        return None
+
     try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
-    ids = _FACT_ID_RE.findall(text)
-    return ids[-1] if ids else None
+    last = None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(event, dict)
+                and event.get("type") == "tool_execution_end"
+                and event.get("toolName") == "fact_submit"
+                and event.get("isError") is False):
+            last = find_fact_id(event.get("result")) or last
+    return last
 
 
 # --- one round ------------------------------------------------------------- #
 
 class _Child:
-    """Holds the running codex subprocess so the SIGTERM handler can kill it."""
+    """Holds the running Pi subprocess so the SIGTERM handler can kill it."""
     proc: "subprocess.Popen | None" = None
 
 
 def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
               hard_timeout: int) -> int:
-    """Exec one ``codex exec`` continuation session. Returns codex's rc, 124 on
-    hard-timeout (terminate → wait 10s → kill), or 127 if the codex binary is
+    """Exec one Pi continuation session. Returns Pi's rc, 124 on
+    hard-timeout (terminate → wait 10s → kill), or 127 if the Pi binary is
     missing."""
     wdir = wl.dir
-    codex_bin = codex.resolve_bin()
-    cmd = codex.exec_cmd(
-        codex_bin, role["MODEL"], role["REASONING_EFFORT"],
-        # optional per-project worker-only model provider override (opt-in;
-        # empty unless DANUS_PROJECT_<PROJECT>_WORKER_API_* is configured)
-        *codex.project_worker_config_args(wl.project),
-        "-C", str(wdir),
-        # on an install without .git (tarball download), codex's
-        # trusted-directory check refuses to run the worker round
-        "--skip-git-repo-check",
-        "--dangerously-bypass-approvals-and-sandbox",
-        prompt,
+    pi_bin = harness.resolve_binary(harness.PI)
+    cmd = harness.build_command(
+        harness.WORKER_JSON,
+        backend=harness.PI,
+        binary=pi_bin,
+        model=role["MODEL"],
+        thinking=role.get("THINKING") or role.get("REASONING_EFFORT", "high"),
+        workdir=str(wdir),
+        prompt=prompt,
     )
-    with open(log_path, "w", encoding="utf-8") as logf:
+    diagnostic_path = log_path.with_suffix(".stderr.log")
+    env = harness.subprocess_environment(pi_bin)
+    env.update({
+        "DANUS_ROLE": "worker",
+        "DANUS_EXECUTION_PROFILE": harness.WORKER_JSON,
+        "DANUS_PROJECT_DIR": str(wl.project_dir),
+        "DANUS_AUTHOR": role.get("DANUS_AUTHOR") or wl.name,
+    })
+    with (open(log_path, "w", encoding="utf-8") as logf,
+          open(diagnostic_path, "w", encoding="utf-8") as errf):
         try:
             _Child.proc = subprocess.Popen(
-                cmd, stdout=logf, stderr=subprocess.STDOUT,
+                cmd, stdout=logf, stderr=errf,
                 stdin=subprocess.DEVNULL, cwd=str(wdir),
-                env=codex.subprocess_env(codex_bin, worker_project=wl.project),
+                env=env,
             )
         except FileNotFoundError:
-            logf.write(f"[worker_loop] codex binary not found: {cmd[0]}\n")
+            errf.write(f"[worker_loop] pi binary not found: {cmd[0]}\n")
             return 127
         try:
             return _Child.proc.wait(timeout=hard_timeout if hard_timeout > 0 else None)
@@ -164,7 +217,7 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
                 _Child.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 _Child.proc.kill()
-            logf.write(f"\n[worker_loop] round hard-timeout after {hard_timeout}s\n")
+            errf.write(f"[worker_loop] round hard-timeout after {hard_timeout}s\n")
             return 124
         finally:
             _Child.proc = None
@@ -193,12 +246,6 @@ def main(worker_dir: str) -> int:
     worker = wl.name
     role = _read_role(wl)
 
-    # Pin the worker's gateway to THIS interpreter (sys.executable = the venv
-    # python danus runs on), rewritten every start: a moved/rebuilt venv is
-    # picked up, and a bare `python3` on codex's PATH can never resolve the
-    # gateway to a different install.
-    scaffold.write_codex_config(wl)
-
     beat = float(os.environ.get("DANUS_ROUND_BEAT", "5"))
     hard_timeout = int(os.environ.get("DANUS_ROUND_HARD_TIMEOUT", "14400"))
     max_rounds = int(os.environ.get("DANUS_MAX_ROUNDS", "0"))
@@ -215,37 +262,39 @@ def main(worker_dir: str) -> int:
 
     signal.signal(signal.SIGTERM, _on_term)
 
-    write_status(wl, state="running", round=0, started_at=time.time())
+    identity = _worker_identity(role)
+    write_status(wl, state="running", round=0, started_at=time.time(), **identity)
     rnd = 0
     consec_fail = 0
     try:
         while True:
             if wl.stop.exists():
                 wl.stop.unlink(missing_ok=True)
-                write_status(wl, state="stopped")
+                write_status(wl, state="stopped", **identity)
                 break
             if _deadline_passed(project_dir):
-                write_status(wl, state="deadline")
+                write_status(wl, state="deadline", **identity)
                 break
             if max_rounds and rnd >= max_rounds:
-                write_status(wl, state="max_rounds")
+                write_status(wl, state="max_rounds", **identity)
                 break
 
             rnd += 1
             log_path = wl.logs / f"round_{rnd}.log"
-            write_status(wl, state="running", round=rnd, round_started_at=time.time())
+            write_status(wl, state="running", round=rnd, round_started_at=time.time(), **identity)
             rc = run_round(wl, role, prompt, log_path, hard_timeout)
             write_status(
                 wl, state="idle", round=rnd, last_round_at=time.time(),
-                last_rc=rc, last_fact_id=_parse_last_fact_id(log_path),
+                last_rc=rc, last_fact_id=_parse_last_fact_id(log_path), **identity,
             )
 
-            if rc == 127:                    # codex missing — do not spin
-                write_status(wl, state="error", error="codex binary not found")
+            if rc == 127:                    # Pi missing — do not spin
+                write_status(wl, state="error", error="pi binary not found", **identity)
                 return 127
             consec_fail = consec_fail + 1 if rc not in (0, 124) else 0
             if max_fail and consec_fail >= max_fail:
-                write_status(wl, state="error", error=f"{consec_fail} consecutive failed rounds")
+                write_status(wl, state="error", error=f"{consec_fail} consecutive failed rounds",
+                             **identity)
                 return 1
 
             if beat > 0:

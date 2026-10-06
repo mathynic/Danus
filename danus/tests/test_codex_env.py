@@ -14,11 +14,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from danus import codex
+from danus import harness
 
 
 def test_subprocess_env_prepends_dir_for_concrete_path():
-    env = codex.subprocess_env("/opt/tools/codex")
+    env = harness.subprocess_environment("/opt/tools/codex")
     assert env["PATH"].split(os.pathsep)[0] == "/opt/tools"
     # the rest of the original PATH is preserved after the prepended dir
     assert os.environ.get("PATH", "") in env["PATH"]
@@ -26,12 +26,12 @@ def test_subprocess_env_prepends_dir_for_concrete_path():
 
 def test_subprocess_env_bare_name_does_not_touch_path():
     before = os.environ.get("PATH", "")
-    env = codex.subprocess_env("codex")
+    env = harness.subprocess_environment("codex")
     assert env.get("PATH", "") == before  # no dir component -> PATH unchanged
 
 
 def test_subprocess_env_returns_full_environ_copy():
-    env = codex.subprocess_env("/x/y/codex")
+    env = harness.subprocess_environment("/x/y/codex")
     # it is a copy of the whole environment, not just PATH
     assert env is not os.environ
     for k in os.environ:
@@ -43,14 +43,14 @@ def _no_override_no_wrapper(which_result):
     """Run resolve_bin() with no override env and no bin/codex wrapper, with
     shutil.which stubbed to ``which_result``. Returns resolve_bin()'s result."""
     saved = {n: os.environ.pop(n, None) for n in ("DANUS_CODEX_BIN", "CODEX_BIN")}
-    orig_root, orig_which = codex._REPO_ROOT, shutil.which
+    orig_root, orig_which = harness._REPO_ROOT, shutil.which
     try:
         with tempfile.TemporaryDirectory() as d:
-            codex._REPO_ROOT = Path(d)  # a dir with no bin/codex wrapper
+            harness._REPO_ROOT = Path(d)  # a dir with no bin/codex wrapper
             shutil.which = lambda name: which_result
-            return codex.resolve_bin()
+            return harness.resolve_binary()
     finally:
-        codex._REPO_ROOT, shutil.which = orig_root, orig_which
+        harness._REPO_ROOT, shutil.which = orig_root, orig_which
         for n, v in saved.items():
             if v is not None:
                 os.environ[n] = v

@@ -46,8 +46,11 @@ def _mock_verify(verdict, repair_hints="", raise_exc=None):
     def fake(statement, proof):
         if raise_exc is not None:
             raise raise_exc
+        report = {"summary": "mock", "critical_errors": [], "gaps": []}
+        if verdict == "wrong":
+            report["gaps"].append({"location": "proof", "issue": "mock gap"})
         return {"verdict": verdict, "repair_hints": repair_hints,
-                "verification_report": {"summary": "mock"}}
+                "verification_report": report}
 
     server._verify = fake
     try:
@@ -64,9 +67,12 @@ def test_role_table():
     assert tools_for("verifier") == ["search_arxiv_theorems"]
     # worker is the only role that can submit a fact
     assert "fact_submit" in tools_for("worker")
+    assert "fact_open" in tools_for("worker") and "fact_open" in tools_for("main")
+    assert "fact_open" not in tools_for("verifier")
     # all three get the read view + literature grounding
     for r in ("worker", "main", "verifier"):
         assert "search_arxiv_theorems" in tools_for(r)
+        assert "web_search" not in tools_for(r)  # separate Pi extension, not gateway MCP
     # unknown / misconfigured role fails CLOSED to the read-only verifier set
     assert tools_for("nope") == tools_for("verifier")
     assert "fact_submit" not in tools_for("nope") and "gm_add" not in tools_for("nope")
@@ -94,6 +100,9 @@ def test_fact_submit_accept_writes_fact_and_traces():
     ), _mock_verify("correct"):
         res = server.fact_submit(statement="S(n)=n^2", proof="induction; QED")
         assert res["accepted"] is True and res["fact_id"]
+        assert res["submission_status"] == "verified_and_written"
+        assert res["proof_rejected"] is False
+        assert res["mathematical_verdict"] == "correct"
         # the fact really landed in the graph
         fg = FactGraph(Path(d))
         assert fg.exists(res["fact_id"])
@@ -111,6 +120,9 @@ def test_fact_submit_reject_writes_nothing_but_traces():
     ), _mock_verify("wrong", repair_hints="gap in step 2"):
         res = server.fact_submit(statement="bad", proof="hand-wave")
         assert res["accepted"] is False and res["repair_hints"] == "gap in step 2"
+        assert res["submission_status"] == "mathematically_rejected"
+        assert res["proof_rejected"] is True and res["verdict"] == "wrong"
+        assert res["mathematical_verdict"] == "wrong"
         fg = FactGraph(Path(d))
         assert fg.list() == []  # nothing written
         gm = GlobalMemory(Path(d))
@@ -123,8 +135,55 @@ def test_fact_submit_verify_error_is_clean():
         DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
     ), _mock_verify("correct", raise_exc=RuntimeError("service down")):
         res = server.fact_submit(statement="s", proof="p")
-        assert res["accepted"] is False and res["verdict"] == "error"
+        assert res["accepted"] is None and res["verdict"] == "error"
+        assert res["submission_status"] == "not_evaluated"
+        assert res["proof_rejected"] is False and res["no_verdict"] is True
+        assert res["mathematical_verdict"] is None
+        assert "repair_hints" not in res and "verification_report" not in res
         assert "service down" in res["error"]
+
+
+def test_fact_submit_http_500_is_not_a_proof_rejection():
+    run_id = "20261003T120000Z_abcdef123456"
+    detail = f"Pi verifier failed with exit code 1. See log at runtime/verify-runs/{run_id}/log.md"
+    with tempfile.TemporaryDirectory() as d, _env(
+        DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+        DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+    ), _mock_verify(
+        "correct", raise_exc=server.VerifyServiceHTTPError(500, detail)
+    ):
+        res = server.fact_submit(statement="s", proof="p")
+        assert res["accepted"] is None and res["verdict"] == "error"
+        assert res["submission_status"] == "not_evaluated"
+        assert res["proof_rejected"] is False
+        assert res["error_category"] == "verifier_service_error"
+        assert res["http_status"] == 500 and res["verification_run_id"] == run_id
+        assert "exit code 1" in res["error"] and res["no_verdict"] is True
+        assert "Do not rewrite" in res["next_action"]
+        assert FactGraph(Path(d)).list() == []
+        assert GlobalMemory(Path(d)).read("verification") == []
+
+
+def test_fact_submit_invalid_verifier_json_is_reported_as_output_error():
+    run_id = "20261003T120000Z_abcdef123456"
+    detail = (
+        "Pi verifier completed with exit code 0, but its final response was rejected by "
+        f"Danus's JSON contract: final verifier text is not one JSON object. Verification run {run_id}."
+    )
+    with tempfile.TemporaryDirectory() as d, _env(
+        DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+        DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+    ), _mock_verify(
+        "correct", raise_exc=server.VerifyServiceHTTPError(500, detail)
+    ):
+        res = server.fact_submit(statement="s", proof="p")
+        assert res["error_category"] == "verifier_output_error"
+        assert res["accepted"] is None and res["proof_rejected"] is False
+        assert res["no_verdict"] is True and res["http_status"] == 500
+        assert res["verification_run_id"] == run_id
+        assert "exit code 0" in res["error"]
+        assert "not a proof rejection" in res["next_action"]
+        assert FactGraph(Path(d)).list() == []
 
 
 def test_fact_submit_accept_but_write_failed_still_traces():
@@ -171,11 +230,123 @@ def test_fact_submit_nondict_verify_body_is_clean():
         server._verify = lambda statement, proof: ["not", "a", "dict"]
         try:
             res = server.fact_submit(statement="s", proof="p")
-            assert res["accepted"] is False and res["verdict"] == "error"
+            assert res["accepted"] is None and res["verdict"] == "error"
+            assert res["submission_status"] == "not_evaluated"
+            assert res["proof_rejected"] is False
             assert "non-dict" in res["error"]
             assert FactGraph(Path(d)).list() == []  # nothing written
         finally:
             server._verify = orig
+
+
+def test_fact_submit_project_setup_failure_is_clean():
+    with _env(
+        DANUS_PROJECT_DIR=None, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+        DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+    ):
+        orig = server._verify
+        server._verify = lambda statement, proof: (_ for _ in ()).throw(
+            AssertionError("verifier must not run when project setup fails")
+        )
+        try:
+            res = server.fact_submit(statement="s", proof="p")
+            assert res["verdict"] == "error"
+            assert res["accepted"] is None
+            assert res["submission_status"] == "not_evaluated"
+            assert res["proof_rejected"] is False
+            assert res["error_category"] == "fact_submission_setup_error"
+            assert res["no_verdict"] is True
+            assert "DANUS_PROJECT_DIR is not set" in res["error"]
+            assert "No verifier request ran" in res["next_action"]
+        finally:
+            server._verify = orig
+
+
+def test_fact_submit_malformed_200_verdict_is_no_verdict():
+    # A malformed successful HTTP response must not be interpreted as a proof rejection.
+    with tempfile.TemporaryDirectory() as d, _env(
+        DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+        DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+    ):
+        orig = server._verify
+        server._verify = lambda statement, proof: {
+            "verdict": "maybe", "repair_hints": "", "verification_report": {
+                "summary": "ambiguous", "critical_errors": [], "gaps": []
+            }
+        }
+        try:
+            res = server.fact_submit(statement="s", proof="p")
+            assert res["verdict"] == "error"
+            assert res["accepted"] is None
+            assert res["submission_status"] == "not_evaluated"
+            assert res["proof_rejected"] is False
+            assert res["error_category"] == "verifier_response_error"
+            assert res["no_verdict"] is True
+            assert "verdict must be correct or wrong" in res["error"]
+            assert FactGraph(Path(d)).list() == []
+            assert GlobalMemory(Path(d)).read("verification") == []
+        finally:
+            server._verify = orig
+
+
+def test_fact_submit_trace_failure_does_not_hide_persisted_fact():
+    orig_append = GlobalMemory.append
+
+    def fail_append(self, *args, **kwargs):
+        raise OSError("global memory is read-only")
+
+    GlobalMemory.append = fail_append
+    try:
+        with tempfile.TemporaryDirectory() as d, _env(
+            DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+            DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+        ), _mock_verify("correct"):
+            res = server.fact_submit(statement="s", proof="p")
+            assert res["accepted"] is True and res["fact_written"] is True
+            assert FactGraph(Path(d)).exists(res["fact_id"])
+            assert "read-only" in res["verification_trace_error"]
+            assert "do not rewrite" in res["next_action"].lower()
+    finally:
+        GlobalMemory.append = orig_append
+
+
+def test_fact_submit_reports_partial_fact_write_after_glossary_failure():
+    orig_merge = FactGraph._merge_glossary
+
+    def fail_merge(self, new):
+        raise OSError("glossary is read-only")
+
+    FactGraph._merge_glossary = fail_merge
+    try:
+        with tempfile.TemporaryDirectory() as d, _env(
+            DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+            DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+        ), _mock_verify("correct"):
+            res = server.fact_submit(statement="s", proof="p", glossary_introduces={"x": "x"})
+            assert res["accepted"] is True and res["fact_written"] is True
+            assert FactGraph(Path(d)).exists(res["fact_id"])
+            assert "glossary is read-only" in res["write_error"]
+            assert "check the fact graph" in res["next_action"]
+    finally:
+        FactGraph._merge_glossary = orig_merge
+
+
+def test_fact_submit_optional_event_log_failure_does_not_hide_verdict():
+    orig_enabled = server.hybrid_is_enabled
+    server.hybrid_is_enabled = lambda root: True
+    try:
+        with tempfile.TemporaryDirectory() as d, _env(
+            DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+            DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+        ), _mock_verify("correct"):
+            # Force the telemetry path to be a directory so the real logger
+            # exercises its expected OSError handling and returns a diagnostic.
+            (Path(d) / "recall_events.jsonl").mkdir()
+            res = server.fact_submit(statement="s", proof="p")
+            assert res["accepted"] is True and res["fact_written"] is True
+            assert "recall_events.jsonl" in res["retrieval_event_error"]
+    finally:
+        server.hybrid_is_enabled = orig_enabled
 
 
 def test_role_env_default_and_build_app():
@@ -213,6 +384,15 @@ def test_verify_http_roundtrip_and_errors():
             n = int(self.headers.get("Content-Length", 0))
             captured["body"] = self.rfile.read(n).decode("utf-8")
             captured["ctype"] = self.headers.get("Content-Type")
+            if self.path.endswith("/error"):
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    b'{"detail":"Pi verifier failed. See log at '
+                    b'runtime/verify-runs/20261003T120000Z_abcdef123456/log.md"}'
+                )
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -238,6 +418,14 @@ def test_verify_http_roundtrip_and_errors():
         # a garbage timeout falls back to the default (no crash)
         with _env(DANUS_VERIFY_URL=url, DANUS_VERIFY_TIMEOUT="not-an-int"):
             assert server._verify("s", "p")["verdict"] == "correct"
+        with _env(DANUS_VERIFY_URL=url + "/error"):
+            try:
+                server._verify("s", "p")
+                assert False, "HTTP 500 should preserve the verifier response detail"
+            except server.VerifyServiceHTTPError as exc:
+                assert exc.status_code == 500
+                assert "Pi verifier failed" in exc.detail
+                assert "20261003T120000Z_abcdef123456" in exc.detail
     finally:
         srv.shutdown()
 

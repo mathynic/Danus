@@ -22,7 +22,10 @@ EXAMPLE_PROJECT = MAIN_SKILL_DIR / "examples" / "odd-sum"
 def temp_project():
     """Copy the example project to a tempdir; yield its path."""
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="human-summary-test-") as d:
+    with tempfile.TemporaryDirectory(prefix="human-summary-test-") as d, env(
+        DANUS_PI_HUMAN_SUMMARY_MODEL="local-qwen/test-summary",
+        DANUS_PI_HUMAN_SUMMARY_THINKING="low",
+    ):
         dst = Path(d) / "project"
         shutil.copytree(EXAMPLE_PROJECT, dst)
         yield dst

@@ -1,10 +1,12 @@
-"""``danus`` — the main agent's control surface over codex workers.
+"""``danus`` — the main agent's control surface over Danus workers.
 
     danus list   [--json]
-    danus new    <project> [--roles high:3,xhigh:4] [--model M]
+    danus new    <project> [--roles high:3] [--model M]
     danus assign <project>/<worker> (--task "…" | --file P | --stdin)
     danus finalize <project> [--paper <paper_id>] [<fact_id> ...]
-    danus start  <project>[/<worker>]
+    danus upgrade <project>[/<worker>]
+    danus start  <project>[/<worker>] [--max-rounds N]
+    danus validate <project> [--check-services] [--json]
     danus status <project>[/<worker>] [--json]
     danus stop   <project>[/<worker>] [--force]
 
@@ -27,15 +29,17 @@ import json
 import os
 import signal
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from danus.execution import layout as L
-from danus.execution.scaffold import atomic_write, do_new, spawn_loop
+from danus.execution.scaffold import atomic_write, do_new, spawn_loop, upgrade_target
 
 __all__ = [
-    "do_new", "do_assign", "do_start", "do_status", "worker_status",
-    "do_list", "do_stop", "do_finalize", "build_parser", "main",
+    "do_new", "do_assign", "do_start", "do_validate", "do_status", "worker_status",
+    "do_list", "do_stop", "do_finalize", "upgrade_target", "build_parser", "main",
 ]
 
 
@@ -163,7 +167,7 @@ def do_finalize(project: str, fact_ids: List[str],
 # start                                                                        #
 # --------------------------------------------------------------------------- #
 
-def _start_one(wl: L.WorkerLayout) -> str:
+def _start_one(wl: L.WorkerLayout, max_rounds: Optional[int] = None) -> str:
     """Returns 'started' / 'already-running' / 'locked'. Idempotent via an flock
     on .pid.lock; clears a stale .stop before spawning."""
     wl.dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +181,8 @@ def _start_one(wl: L.WorkerLayout) -> str:
         if _alive(_read_pid(wl)):
             return "already-running"
         wl.stop.unlink(missing_ok=True)  # clear a stale stop flag
-        pid = spawn_loop(wl.dir)
+        pid = (spawn_loop(wl.dir) if max_rounds is None
+               else spawn_loop(wl.dir, max_rounds=max_rounds))
         atomic_write(wl.pid, str(pid))
         return "started"
     finally:
@@ -185,7 +190,10 @@ def _start_one(wl: L.WorkerLayout) -> str:
         lock.close()
 
 
-def do_start(target: str, stagger: float = 0.2) -> List[Dict]:
+def do_start(target: str, stagger: float = 0.2,
+             max_rounds: Optional[int] = None) -> List[Dict]:
+    if max_rounds is not None and max_rounds <= 0:
+        raise SystemExit("--max-rounds must be a positive integer")
     dirs = L.target_worker_dirs(target)
     if not dirs:
         raise SystemExit(f"no workers for target {target!r}")
@@ -193,8 +201,105 @@ def do_start(target: str, stagger: float = 0.2) -> List[Dict]:
     for i, wdir in enumerate(dirs):
         if i and stagger:
             time.sleep(stagger)
-        out.append({"worker": wdir.name, "result": _start_one(L.WorkerLayout(wdir))})
+        out.append({"worker": wdir.name,
+                    "result": _start_one(L.WorkerLayout(wdir), max_rounds=max_rounds)})
     return out
+
+
+# --------------------------------------------------------------------------- #
+# validate                                                                    #
+# --------------------------------------------------------------------------- #
+
+def _role_values(path: Path) -> Dict[str, str]:
+    values: Dict[str, str] = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    except (OSError, UnicodeError):
+        pass
+    return values
+
+
+def _verify_health_url() -> str:
+    url = os.environ.get("DANUS_VERIFY_URL", "http://127.0.0.1:8091/verify")
+    return url.rsplit("/", 1)[0] + "/health"
+
+
+def do_validate(project: str, check_services: bool = False) -> Dict[str, object]:
+    """Run a read-only preflight check for a supervised project run."""
+    pdir = L.project_dir(project)
+    errors: List[str] = []
+    problem = pdir / "PROBLEM.md"
+    if not pdir.is_dir():
+        errors.append(f"project directory does not exist: {pdir}")
+        return {"project": project, "ok": False, "errors": errors, "workers": []}
+    try:
+        problem_text = problem.read_text(encoding="utf-8") if problem.is_file() else ""
+    except (OSError, UnicodeError):
+        problem_text = ""
+    if not problem_text.strip():
+        errors.append("PROBLEM.md is missing or empty")
+    manifest = pdir / "project.json"
+    if not manifest.is_file():
+        errors.append("project.json is missing")
+    else:
+        try:
+            json.loads(manifest.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeError) as exc:
+            errors.append(f"project.json is invalid: {exc}")
+
+    workers = L.list_workers(project)
+    if not workers:
+        errors.append("project has no workers")
+    for worker in workers:
+        wl = L.WorkerLayout(L.worker_dir(project, worker))
+        if not wl.role.is_file():
+            errors.append(f"{worker}: .role is missing")
+        else:
+            values = _role_values(wl.role)
+            model = values.get("MODEL", "")
+            if not model or model.lower() == "per-role":
+                errors.append(f"{worker}: .role has no resolved MODEL")
+            if not values.get("THINKING"):
+                errors.append(f"{worker}: .role has no THINKING value")
+        if not wl.task.is_file():
+            errors.append(f"{worker}: TASK.md is missing")
+        else:
+            try:
+                task = wl.task.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                task = ""
+            if not task.strip():
+                errors.append(f"{worker}: TASK.md is empty")
+            elif "(unassigned" in task:
+                errors.append(f"{worker}: TASK.md is still unassigned")
+        if not (wl.dir / "AGENTS.md").exists():
+            errors.append(f"{worker}: AGENTS.md is missing")
+        if not (wl.dir / ".agents" / "skills").exists():
+            errors.append(f"{worker}: worker skills link is missing")
+
+    if check_services:
+        try:
+            with urllib.request.urlopen(_verify_health_url(), timeout=2) as response:
+                if response.status != 200:
+                    errors.append(f"verify service health returned HTTP {response.status}")
+                else:
+                    health = json.loads(response.read().decode("utf-8"))
+                    expected_model = os.environ.get("DANUS_PI_VERIFY_MODEL", "").strip()
+                    actual_model = str(health.get("model", "")).strip()
+                    if expected_model and actual_model and actual_model != expected_model:
+                        errors.append(
+                            f"verify model mismatch: configured {expected_model}, service {actual_model}"
+                        )
+        except (OSError, urllib.error.URLError) as exc:
+            errors.append(f"verify service is unavailable: {exc}")
+        except (UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            errors.append(f"verify service health response is invalid: {exc}")
+
+    return {"project": project, "ok": not errors, "errors": errors,
+            "workers": workers}
 
 
 # --------------------------------------------------------------------------- #
@@ -225,6 +330,8 @@ def worker_status(wl: L.WorkerLayout) -> Dict:
         "worker": wl.name, "pid": pid, "alive": alive, "state": state,
         "round": st.get("round", 0), "age_s": round(age, 1) if age is not None else None,
         "last_fact_id": st.get("last_fact_id"), "label": label,
+        "harness": st.get("harness"), "model": st.get("model"),
+        "thinking": st.get("thinking"),
     }
 
 
@@ -332,7 +439,7 @@ def _task_from_args(args) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="danus", description="Control codex workers.")
+    p = argparse.ArgumentParser(prog="danus", description="Control Danus workers.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     li = sub.add_parser("list", help="list all projects + live worker counts")
@@ -340,7 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     n = sub.add_parser("new", help="scaffold a project + worker dirs")
     n.add_argument("project")
-    n.add_argument("--roles", default="high:3,xhigh:4", help="e.g. high:3,xhigh:4 (default)")
+    n.add_argument("--roles", default="high:3", help="e.g. high:3 (default)")
     n.add_argument("--model", default=None)
 
     a = sub.add_parser("assign", help="write a worker's per-round TASK.md")
@@ -359,8 +466,19 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("fact_ids", nargs="*",
                    help="the target fact id(s); omit to print candidate terminal facts")
 
+    u = sub.add_parser("upgrade", help="make existing worker scaffold(s) Pi-ready in place")
+    u.add_argument("target", help="<project> or <project>/<worker>")
+
     s = sub.add_parser("start", help="launch worker loop(s)")
     s.add_argument("target", help="<project> or <project>/<worker>")
+    s.add_argument("--max-rounds", type=int, default=None,
+                   help="pilot-only per-launch round cap; default is unlimited")
+
+    v = sub.add_parser("validate", help="read-only preflight check for a supervised run")
+    v.add_argument("project")
+    v.add_argument("--json", action="store_true")
+    v.add_argument("--check-services", action="store_true",
+                   help="also check the local verifier health endpoint")
 
     st = sub.add_parser("status", help="liveness + progress")
     st.add_argument("target", help="<project> or <project>/<worker>")
@@ -402,9 +520,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"finalized target for {r['project']}{paper_note}: {', '.join(r['target_fact_ids'])}\n"
                   f"  wrote {r['target_file']}")
+    elif args.cmd == "upgrade":
+        for row in upgrade_target(args.target):
+            state = "role-updated" if row["role_updated"] else "ready"
+            rollback = ", legacy .codex retained" if row["legacy_codex_retained"] else ""
+            print(f"{row['worker']}: {state}{rollback}")
     elif args.cmd == "start":
-        for r in do_start(args.target):
+        for r in do_start(args.target, max_rounds=args.max_rounds):
             print(f"{r['worker']}: {r['result']}")
+    elif args.cmd == "validate":
+        result = do_validate(args.project, check_services=args.check_services)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        elif result["ok"]:
+            print(f"{args.project}: ready ({len(result['workers'])} workers)")
+        else:
+            print(f"{args.project}: not ready")
+            for error in result["errors"]:
+                print(f"  - {error}")
+        if not result["ok"]:
+            return 1
     elif args.cmd == "status":
         rows = do_status(args.target)
         print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else _fmt_status(rows))

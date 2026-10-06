@@ -5,16 +5,15 @@ This is the single source of truth for *where everything lives* — shared by
 verbs). Every path/name is derived here so the two halves can never drift.
 
 Layout (a project root holds the *shared* stores; each worker has its own home,
-which is also the codex working dir / LocalMemory root)::
+which is also the harness working dir / LocalMemory root)::
 
     <agents_root>/<project>/           # = DANUS_PROJECT_DIR (shared)
       global_memory/  fact_graph/      # created lazily by core on first write
       project.json                     # roster + metadata
       .run_deadline                    # optional epoch ceiling
       workers/<worker>/                # worker home (codex cwd, LocalMemory root)
-        AGENTS.md -> agents/contracts/worker.md   # the static contract codex reads
+        AGENTS.md -> agents/contracts/worker.md   # the static worker contract
         .agents/skills -> agents/skills/worker    # the worker skills
-        .codex/config.toml                        # MCP = danus gateway, role=worker
         TASK.md                                   # per-round assignment (danus assign)
         local_memory/                             # worker-private (codex writes)
         .role .pid .pid.lock .stop .status.json  logs/
@@ -76,7 +75,7 @@ def agents_root() -> Path:
 
 
 def worker_md() -> Path:
-    """The worker contract codex auto-reads (symlinked to AGENTS.md). Pinned path
+    """The worker contract the harness auto-reads (symlinked to AGENTS.md). Pinned path
     ``agents/contracts/worker.md``; override with ``DANUS_WORKER_CONTRACT``."""
     env = os.environ.get("DANUS_WORKER_CONTRACT")
     if env:
@@ -130,7 +129,7 @@ def list_projects() -> List[str]:
 
 @dataclass(frozen=True)
 class WorkerLayout:
-    """Typed view of one worker home. ``dir`` is the codex cwd / LocalMemory root;
+    """Typed view of one worker home. ``dir`` is the harness cwd / LocalMemory root;
     every control file is a property so callers never re-spell the names."""
 
     dir: Path
@@ -182,6 +181,7 @@ class WorkerLayout:
 
     @property
     def codex_config(self) -> Path:
+        """Legacy config location retained for inspecting/upgrading old homes."""
         return self.dir / ".codex" / "config.toml"
 
 

@@ -1,21 +1,4 @@
-"""Offline tests for danus.verify.launcher — command shape + subprocess plumbing.
-
-No real codex is ever launched. The subprocess path is exercised by pointing the
-codex binary at tiny purpose-built stub scripts written into a temp dir (one per
-failure mode) and asserting on the HTTPException status the launcher raises.
-
-Covers:
-  * build_codex_command: exec prefix, -C home, -c gateway injection, sandbox flag,
-    output path in the prompt, bin resolved via danus.codex.
-  * subprocess_env: PATH-prepend for a concrete path; NO cwd injection for bare
-    "codex".
-  * _allocate_run_id: unique-dir retry on collision (FileExistsError branch).
-  * _verification_path: found (each filename) and None-when-absent.
-  * run_codex_verification: success readback, 504 timeout, 500 nonzero-exit,
-    500 missing-output, 500 bad-json, 500 non-dict-json.
-
-Runs standalone (``python -m danus.verify.tests.test_launcher``) and under pytest.
-"""
+"""Offline command, JSONL, validation, and failure tests for the Pi verifier."""
 
 from __future__ import annotations
 
@@ -26,9 +9,9 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from fastapi import HTTPException
 
-from danus import codex
 from danus.verify import launcher
 
 _STMT = "For every integer n, n + 0 equals n."
@@ -39,252 +22,441 @@ _PROOF = "Zero is the additive identity; adding it changes nothing, so n + 0 = n
 def _env(**kv):
     old = {k: os.environ.get(k) for k in kv}
     try:
-        for k, v in kv.items():
-            if v is None:
+        for k, value in kv.items():
+            if value is None:
                 os.environ.pop(k, None)
             else:
-                os.environ[k] = v
+                os.environ[k] = str(value)
         yield
     finally:
-        for k, v in old.items():
-            if v is None:
+        for k, value in old.items():
+            if value is None:
                 os.environ.pop(k, None)
             else:
-                os.environ[k] = v
+                os.environ[k] = value
 
 
-def _write_stub(dirpath: Path, name: str, body: str) -> Path:
-    p = dirpath / name
-    p.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return p
+def _write_stub(directory: Path, body: str) -> Path:
+    path = directory / "fake_pi.py"
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
 
 
-# stub that writes a valid verification.json to the prompt's output path
-_STUB_OK = """\
-import re, sys, json
-from pathlib import Path
-prompt = sys.argv[-1]
-out = Path(re.search(r'this exact path:\\s*(\\S+)', prompt).group(1).rstrip('.'))
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text(json.dumps({"verification_report": {"critical_errors": []},
-                           "verdict": "correct", "repair_hints": ""}))
-print("ok")
-"""
+_VALID_CORRECT = {
+    "verification_report": {"summary": "valid", "critical_errors": [], "gaps": []},
+    "verdict": "correct",
+    "repair_hints": "",
+}
+_VALID_WRONG = {
+    "verification_report": {
+        "summary": "invalid",
+        "critical_errors": [{"location": "proof", "issue": "unsupported step"}],
+        "gaps": [],
+    },
+    "verdict": "wrong",
+    "repair_hints": "Prove the unsupported step.",
+}
 
-# stub that exits nonzero and writes nothing
-_STUB_FAIL = "import sys\nsys.stderr.write('boom\\n')\nsys.exit(7)\n"
 
-# stub that exits 0 but writes NO output file
-_STUB_NOOUT = "print('did nothing')\n"
+def _stub_event(payload, *, fenced: bool = False) -> str:
+    text = json.dumps(payload)
+    if fenced:
+        text = f"```json\n{text}\n```"
+    event = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": text}],
+        "stopReason": "stop",
+    }}
+    return (
+        "import json, os, sys\n"
+        "assert os.environ['DANUS_ROLE'] == 'verifier'\n"
+        "assert os.environ['DANUS_EXECUTION_PROFILE'] == 'verifier_text'\n"
+        f"print({json.dumps(json.dumps(event))})\n"
+    )
 
-# stub that writes invalid JSON
-_STUB_BADJSON = """\
-import re, sys
-from pathlib import Path
-prompt = sys.argv[-1]
-out = Path(re.search(r'this exact path:\\s*(\\S+)', prompt).group(1).rstrip('.'))
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text("{ this is not json ")
-"""
 
-# stub that writes valid JSON that is NOT an object (a list)
-_STUB_NONDICT = """\
-import re, sys, json
-from pathlib import Path
-prompt = sys.argv[-1]
-out = Path(re.search(r'this exact path:\\s*(\\S+)', prompt).group(1).rstrip('.'))
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text(json.dumps(["not", "a", "dict"]))
-"""
+def _event_json(payload, *, stop_reason: str = "stop") -> str:
+    return json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": json.dumps(payload)}],
+        "stopReason": stop_reason,
+    }})
 
-# stub that sleeps long enough to trip a 1s timeout
+
+def _stub_text_event(text: str) -> str:
+    event = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": text}],
+        "stopReason": "stop",
+    }}
+    return f"import json\nprint({json.dumps(json.dumps(event))})\n"
+
+
+_STUB_FAIL = "import sys\nprint('boom', file=sys.stderr)\nsys.exit(7)\n"
+_STUB_CONTEXT_FAIL = (
+    "import sys\nprint('maximum context length exceeded', file=sys.stderr)\nsys.exit(1)\n"
+)
 _STUB_SLOW = "import time\ntime.sleep(10)\n"
+_STUB_NO_FINAL = "import json\nprint(json.dumps({'type':'agent_start'}))\n"
+_STUB_MALFORMED = "print('startup noise on stdout')\n"
 
 
 @contextmanager
 def _service(stub_body: str, *, timeout: str = "0"):
-    """Point the launcher at a stub codex + isolated results/home dirs."""
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
-        stub = _write_stub(tmpd, "fake.py", stub_body)
-        with _env(DANUS_CODEX_BIN=str(stub), CODEX_BIN=None,
-                  VERIFIER_RESULTS_DIR=str(tmpd / "runs"),
-                  VERIFY_AGENT_HOME=str(tmpd / "home"),
-                  CODEX_TIMEOUT_SECONDS=timeout):
+        stub = _write_stub(tmpd, stub_body)
+        with _env(
+            DANUS_PI_BIN=str(stub),
+            DANUS_PI_VERIFY_MODEL="local-qwen/test",
+            DANUS_PI_VERIFY_THINKING="low",
+            VERIFIER_RESULTS_DIR=str(tmpd / "runs"),
+            VERIFY_AGENT_HOME=str(tmpd / "home"),
+            DANUS_VERIFY_TIMEOUT_SECONDS=timeout,
+            CODEX_TIMEOUT_SECONDS=None,
+        ):
             (tmpd / "home").mkdir(exist_ok=True)
-            yield
+            yield tmpd
 
 
-# --------------------------------------------------------------------------- #
-# build_codex_command / config resolution                                     #
-# --------------------------------------------------------------------------- #
-
-def test_build_codex_command_shape():
-    with tempfile.TemporaryDirectory() as tmp:
-        with _env(DANUS_CODEX_BIN="/abs/codex",
-                  VERIFY_AGENT_HOME=str(tmp),
-                  DANUS_VERIFY_MODEL="m-test", DANUS_VERIFY_EFFORT="e-test",
-                  DANUS_CODEX_MODEL=None, DANUS_CODEX_EFFORT=None):
-            cmd = launcher.build_codex_command("RID", _STMT, _PROOF)
-    assert cmd[0] == "/abs/codex" and cmd[1] == "exec"
-    assert "--model" in cmd and cmd[cmd.index("--model") + 1] == "m-test"
-    assert '--config' in cmd and 'model_reasoning_effort="e-test"' in cmd
-    assert "-C" in cmd  # agent home
-    # gateway injected via -c with role=verifier
-    assert "-c" in cmd
-    assert any('mcp_servers.danus=' in a and 'DANUS_ROLE="verifier"' in a for a in cmd)
-    assert "--dangerously-bypass-approvals-and-sandbox" in cmd
-    # the prompt (final arg) names the exact output path
-    assert cmd[-1].endswith("verification.json.")
-    assert "Run_id: RID" in cmd[-1] and _STMT in cmd[-1]
+def _run(run_id="RID"):
+    return launcher.run_verification(run_id, _STMT, _PROOF)
 
 
-def test_subprocess_env_prepends_dir_for_concrete_path():
-    with tempfile.TemporaryDirectory() as tmp:
-        binp = str(Path(tmp) / "codex")
-        env = codex.subprocess_env(binp)
-        assert env["PATH"].split(os.pathsep)[0] == str(Path(tmp).resolve())
+def test_build_verifier_command_shape():
+    with tempfile.TemporaryDirectory() as tmp, _env(
+        DANUS_PI_BIN="/abs/pi",
+        VERIFY_AGENT_HOME=tmp,
+        DANUS_PI_VERIFY_MODEL="local-qwen/test",
+        DANUS_PI_VERIFY_THINKING="low",
+    ):
+        command = launcher.build_verifier_command("RID", _STMT, _PROOF)
+    assert command[0] == "/abs/pi"
+    assert command[1:7] == ["--mode", "json", "--print", "--no-session",
+                             "--approve", "--no-extensions"]
+    assert command[command.index("--model") + 1] == "local-qwen/test"
+    assert command[command.index("--thinking") + 1] == "low"
+    assert command[command.index("--tools") + 1] == "read,search_arxiv_theorems,web_search"
+    assert "write" not in command[command.index("--tools") + 1].split(",")
+    assert "bash" not in command[command.index("--tools") + 1].split(",")
+    assert "do not write an output file" in command[-1].lower()
 
 
-def test_subprocess_env_no_cwd_injection_for_bare_name():
-    before = os.environ.get("PATH", "")
-    env = codex.subprocess_env("codex")
-    # bare name has no dir component -> PATH must be untouched (no "." / cwd added)
-    assert env["PATH"] == before
+def test_assignment_is_explicit_and_does_not_inherit_worker():
+    with _env(DANUS_PI_VERIFY_MODEL=None, DANUS_PI_VERIFY_THINKING="low",
+              DANUS_PI_HIGH_MODEL="local-qwen/worker"):
+        with pytest.raises(HTTPException) as caught:
+            launcher.build_verifier_command("RID", _STMT, _PROOF)
+    assert caught.value.status_code == 500
+    assert "DANUS_PI_VERIFY_MODEL" in caught.value.detail
 
-
-# --------------------------------------------------------------------------- #
-# _allocate_run_id — collision retry                                          #
-# --------------------------------------------------------------------------- #
 
 def test_allocate_run_id_retries_on_collision():
+    with tempfile.TemporaryDirectory() as tmp, _env(
+        VERIFIER_RESULTS_DIR=str(Path(tmp) / "runs")
+    ):
+        base = launcher.generate_run_id(_STMT)
+        launcher._results_root().mkdir(parents=True)
+        (launcher._results_root() / base).mkdir()
+        original = launcher.generate_run_id
+        launcher.generate_run_id = lambda statement: base  # type: ignore[assignment]
+        try:
+            run_id = launcher._allocate_run_id(_STMT)
+        finally:
+            launcher.generate_run_id = original  # type: ignore[assignment]
+        assert run_id == f"{base}_2"
+
+
+def test_parse_accepts_raw_and_single_fenced_object():
+    for fenced in (False, True):
+        stdout = _run_stub_stdout(_stub_event(_VALID_CORRECT, fenced=fenced))
+        assert launcher.parse_pi_verification(stdout) == _VALID_CORRECT
+
+
+def _run_stub_stdout(body: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
-        with _env(VERIFIER_RESULTS_DIR=str(Path(tmp) / "runs")):
-            base = launcher.generate_run_id(_STMT)
-            root = launcher._results_root()
-            root.mkdir(parents=True, exist_ok=True)
-            # pre-create the base dir so the first mkdir raises FileExistsError,
-            # forcing the numeric-suffix retry branch (lines 92-95).
-            (root / base).mkdir()
-            # generate_run_id is timestamp-based; freeze it so the retry collides
-            # deterministically on `base`.
-            orig = launcher.generate_run_id
-            launcher.generate_run_id = lambda s: base  # type: ignore[assignment]
-            try:
-                rid = launcher._allocate_run_id(_STMT)
-            finally:
-                launcher.generate_run_id = orig  # type: ignore[assignment]
-            assert rid == f"{base}_2"
-            assert (root / rid).is_dir()
+        stub = _write_stub(Path(tmp), body)
+        env = os.environ.copy()
+        env.update(DANUS_ROLE="verifier", DANUS_EXECUTION_PROFILE="verifier_text")
+        import subprocess
+        return subprocess.run([str(stub)], env=env, text=True,
+                              capture_output=True, check=True).stdout
 
 
-# --------------------------------------------------------------------------- #
-# _verification_path                                                          #
-# --------------------------------------------------------------------------- #
-
-def test_verification_path_found_and_absent():
-    with tempfile.TemporaryDirectory() as tmp:
-        with _env(VERIFIER_RESULTS_DIR=str(Path(tmp) / "runs")):
-            rid = "RID1"
-            d = launcher._results_dir(rid)
-            d.mkdir(parents=True)
-            assert launcher._verification_path(rid) is None  # nothing yet
-            (d / launcher.VERIFICATION_FILENAMES[1]).write_text("{}")
-            # the alternate filename is also recognized
-            assert launcher._verification_path(rid).name == launcher.VERIFICATION_FILENAMES[1]
-            (d / launcher.VERIFICATION_FILENAMES[0]).write_text("{}")
-            # primary filename takes precedence
-            assert launcher._verification_path(rid).name == launcher.VERIFICATION_FILENAMES[0]
+@pytest.mark.parametrize("payload, message", [
+    ({**_VALID_CORRECT, "extra": True}, "top-level"),
+    ({**_VALID_CORRECT, "verdict": "maybe"}, "verdict"),
+    ({**_VALID_CORRECT, "repair_hints": "unneeded"}, "correct verdict"),
+    ({**_VALID_WRONG, "verification_report": {
+        "summary": "bad", "critical_errors": [
+            {"location": "proof", "issue": "bad", "extra": True}], "gaps": []}},
+     "needs non-empty location and issue"),
+    ({**_VALID_WRONG, "repair_hints": ""}, "wrong verdict"),
+    ({**_VALID_WRONG, "verification_report": {
+        "summary": "bad", "critical_errors": [], "gaps": []}}, "wrong verdict"),
+])
+def test_validator_rejects_inconsistent_payloads(payload, message):
+    with pytest.raises(ValueError, match=message):
+        launcher.validate_verification_payload(payload)
 
 
-# --------------------------------------------------------------------------- #
-# run_codex_verification — success + every error mapping                      #
-# --------------------------------------------------------------------------- #
+def test_parser_recovers_prose_and_consistent_duplicates_but_rejects_conflicts():
+    prose = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text",
+        "text": 'Here is the result: ' + json.dumps(_VALID_CORRECT)}],
+        "stopReason": "stop"}}
+    assert launcher.parse_pi_verification(json.dumps(prose)) == _VALID_CORRECT
 
-def _run(rid="RID"):
-    return launcher.run_codex_verification(rid, _STMT, _PROOF)
+    duplicate = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text":
+        json.dumps(_VALID_CORRECT) + "\n" + json.dumps(_VALID_CORRECT)}],
+        "stopReason": "stop"}}
+    assert launcher.parse_pi_verification(json.dumps(duplicate)) == _VALID_CORRECT
+
+    conflicting = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text":
+        json.dumps(_VALID_CORRECT) + "\n" + json.dumps(_VALID_WRONG)}],
+        "stopReason": "stop"}}
+    with pytest.raises(ValueError, match="conflicting verifier verdict"):
+        launcher.parse_pi_verification(json.dumps(conflicting))
+
+    split = {"type": "message_end", "message": {
+        "role": "assistant", "content": [
+            {"type": "text", "text": "Completed review. "},
+            {"type": "text", "text": json.dumps(_VALID_CORRECT)},
+        ], "stopReason": "stop"}}
+    assert launcher.parse_pi_verification(json.dumps(split)) == _VALID_CORRECT
+
+    with pytest.raises(ValueError, match="stdout line"):
+        launcher.parse_pi_verification("diagnostic")
 
 
-def test_run_success_reads_back_payload():
-    with _service(_STUB_OK):
-        out = _run()
-        assert out["verdict"] == "correct"
-        assert out["verification_report"]["critical_errors"] == []
+def test_parser_rejects_non_success_stop_even_with_correct_payload():
+    with pytest.raises(ValueError, match="stopped with 'error'"):
+        launcher.parse_pi_verification(_event_json(_VALID_CORRECT, stop_reason="error"))
 
 
-def test_run_timeout_504():
+def test_parser_treats_operational_failure_as_no_verdict():
+    operational = {
+        "verification_report": {
+            "summary": "web search service unavailable",
+            "critical_errors": [],
+            "gaps": [],
+        },
+        "verdict": "error",
+        "repair_hints": "",
+    }
+    with pytest.raises(launcher.PiVerifierStopped, match="operational failure"):
+        launcher.parse_pi_verification(_event_json(operational))
+
+
+def test_run_operational_failure_returns_service_error_not_wrong():
+    operational = {
+        "verification_report": {
+            "summary": "web search service unavailable",
+            "critical_errors": [],
+            "gaps": [],
+        },
+        "verdict": "error",
+        "repair_hints": "",
+    }
+    with _service(_stub_event(operational)):
+        with pytest.raises(HTTPException) as caught:
+            _run()
+    assert caught.value.status_code == 502
+    assert "operational failure" in caught.value.detail
+    assert "wrong" not in caught.value.detail
+
+
+def test_failure_reason_identifies_context_limit_in_stderr_and_pi_error_event():
+    expected = "context or input limit"
+    assert expected in launcher._verification_failure_reason(
+        "", "provider error: maximum context length exceeded"
+    )
+    event = {"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": "maximum context length exceeded",
+    }}
+    stdout = json.dumps(event)
+    assert expected in launcher._verification_failure_reason(stdout, "")
+    with pytest.raises(ValueError, match="context or input limit"):
+        launcher.parse_pi_verification(stdout)
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("No API key provided for provider openai-codex", "authentication"),
+    ("billing hard limit reached", "rate limit or quota"),
+    ("529 overloaded_error", "upstream server error"),
+])
+def test_failure_reason_covers_common_provider_diagnostics(message, expected):
+    event = {"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": message,
+    }}
+    assert expected in launcher._verification_failure_reason(json.dumps(event), "")
+
+
+def test_run_success_and_log_capture():
+    with _service(_stub_event(_VALID_CORRECT)) as tmpd:
+        assert _run()["verdict"] == "correct"
+        log = (tmpd / "runs" / "RID" / "log.md").read_text()
+        assert "PI STDOUT (JSONL)" in log and "PI STDERR" in log
+        assert "duration_seconds:" in log and "returncode: 0" in log
+
+
+def test_run_wrong_is_structured():
+    with _service(_stub_event(_VALID_WRONG)):
+        result = _run()
+    assert result["verdict"] == "wrong" and result["repair_hints"]
+
+
+@pytest.mark.parametrize("body, expected", [
+    (_STUB_FAIL, "exit code 7"),
+    (_STUB_CONTEXT_FAIL, "context or input limit"),
+    (_stub_text_event('{"verdict":"correct"} {"verdict":"wrong"}'),
+     "final response was rejected by Danus's JSON contract"),
+    (_STUB_NO_FINAL, "exactly one final"),
+    (_STUB_MALFORMED, "stdout line"),
+    (_stub_event({**_VALID_CORRECT, "verdict": "wrong"}), "wrong verdict"),
+])
+def test_run_failures_are_500_never_accept(body, expected):
+    with _service(body):
+        with pytest.raises(HTTPException) as caught:
+            _run()
+    assert caught.value.status_code == 500 and expected in caught.value.detail
+    assert "Verification run RID" in caught.value.detail
+
+
+def test_run_timeout_is_504():
     with _service(_STUB_SLOW, timeout="1"):
-        try:
+        with pytest.raises(HTTPException) as caught:
             _run()
-            assert False, "expected 504"
-        except HTTPException as e:
-            assert e.status_code == 504 and "timed out" in e.detail
+    assert caught.value.status_code == 504 and "timed out" in caught.value.detail
 
 
-def test_run_nonzero_exit_500():
-    with _service(_STUB_FAIL):
-        try:
+def test_provider_error_stop_is_not_misreported_as_json_contract_failure():
+    body = (
+        "import json\n"
+        f"print({json.dumps(json.dumps({'type': 'message_end', 'message': {
+            'role': 'assistant', 'content': [], 'stopReason': 'error',
+            'errorMessage': 'maximum context length exceeded'}}))})\n"
+    )
+    with _service(body):
+        with pytest.raises(HTTPException) as caught:
             _run()
-            assert False, "expected 500"
-        except HTTPException as e:
-            assert e.status_code == 500 and "exit code 7" in e.detail
+    assert caught.value.status_code == 502
+    assert "context or input limit" in caught.value.detail
+    assert "JSON contract" not in caught.value.detail
 
 
-def test_run_missing_output_500():
-    with _service(_STUB_NOOUT):
-        try:
+def test_aborted_pi_run_has_a_specific_non_verdict_error():
+    body = "import json\n" + f"print({json.dumps(_event_json(_VALID_CORRECT, stop_reason='aborted'))})\n"
+    with _service(body):
+        with pytest.raises(HTTPException) as caught:
             _run()
-            assert False, "expected 500"
-        except HTTPException as e:
-            assert e.status_code == 500 and "was not found" in e.detail
+    assert caught.value.status_code == 502
+    assert "aborted before returning a verdict" in caught.value.detail
 
 
-def test_run_bad_json_500():
-    with _service(_STUB_BADJSON):
-        try:
+def test_invalid_timeout_is_reported_before_pi_starts():
+    with _service(_stub_event(_VALID_CORRECT), timeout="not-a-number"):
+        with pytest.raises(HTTPException) as caught:
             _run()
-            assert False, "expected 500"
-        except HTTPException as e:
-            assert e.status_code == 500 and "not valid JSON" in e.detail
+    assert caught.value.status_code == 500
+    assert "non-negative integer" in caught.value.detail
+    assert "no Pi process was started" in caught.value.detail
+    assert "Verification run RID" in caught.value.detail
 
 
-def test_run_non_dict_json_500():
-    with _service(_STUB_NONDICT):
-        try:
+def test_unwritable_results_directory_has_actionable_error():
+    with _service(_stub_event(_VALID_CORRECT)) as tmpd:
+        runs = tmpd / "runs"
+        runs.write_text("not a directory", encoding="utf-8")
+        with pytest.raises(HTTPException) as caught:
             _run()
-            assert False, "expected 500"
-        except HTTPException as e:
-            assert e.status_code == 500 and "must be a JSON object" in e.detail
+    assert caught.value.status_code == 500
+    assert "Could not prepare verifier results directory" in caught.value.detail
+    assert "Verification run RID" in caught.value.detail
+
+
+def test_log_write_failure_does_not_hide_original_timeout(monkeypatch):
+    def fail_log(*args, **kwargs):
+        raise OSError("disk is full")
+
+    monkeypatch.setattr(launcher, "_write_log", fail_log)
+    with _service(_STUB_SLOW, timeout="1"):
+        with pytest.raises(HTTPException) as caught:
+            _run()
+    assert caught.value.status_code == 504
+    assert "timed out" in caught.value.detail
+    assert "disk is full" in caught.value.detail
+
+
+def test_log_write_failure_withholds_a_valid_verdict(monkeypatch):
+    def fail_log(*args, **kwargs):
+        raise OSError("disk is full")
+
+    monkeypatch.setattr(launcher, "_write_log", fail_log)
+    with _service(_stub_event(_VALID_CORRECT)):
+        with pytest.raises(HTTPException) as caught:
+            _run()
+    assert caught.value.status_code == 500
+    assert "valid correct response" in caught.value.detail
+    assert "disk is full" in caught.value.detail
+    assert "no verdict reached the fact-submission gate" in caught.value.detail
+
+
+def test_unexpected_subprocess_error_is_reported_and_logged(monkeypatch):
+    def fail_run(*args, **kwargs):
+        raise RuntimeError("subprocess wrapper failed")
+
+    monkeypatch.setattr(launcher.subprocess, "run", fail_run)
+    with _service(_stub_event(_VALID_CORRECT)) as tmpd:
+        with pytest.raises(HTTPException) as caught:
+            _run()
+        assert caught.value.status_code == 500
+        assert "subprocess wrapper failed" in caught.value.detail
+        log = (tmpd / "runs" / "RID" / "log.md").read_text(encoding="utf-8")
+        assert "RuntimeError: subprocess wrapper failed" in log
+
+
+def test_missing_pi_is_500():
+    with tempfile.TemporaryDirectory() as tmp, _env(
+        DANUS_PI_BIN=str(Path(tmp) / "missing-pi"),
+        DANUS_PI_VERIFY_MODEL="local-qwen/test",
+        DANUS_PI_VERIFY_THINKING="low",
+        VERIFIER_RESULTS_DIR=str(Path(tmp) / "runs"),
+        VERIFY_AGENT_HOME=str(Path(tmp) / "home"),
+    ):
+        with pytest.raises(HTTPException) as caught:
+            _run()
+    assert caught.value.status_code == 500 and "failed to start" in caught.value.detail
 
 
 def test_ensure_agent_home_provisions_missing_home():
-    # A fresh checkout has no verify agent home; ensure_agent_home builds it
-    # (AGENTS.md = verifier contract, .agents/skills = verify skills) so the codex
-    # -C dir exists. Regression for the live-found bug: service 500 on a missing home.
-    with tempfile.TemporaryDirectory(prefix="verify_home_") as d:
-        home = Path(d) / "agent"
+    with tempfile.TemporaryDirectory(prefix="verify_home_") as tmp:
+        home = Path(tmp) / "agent"
         with _env(VERIFY_AGENT_HOME=str(home)):
-            got = launcher.ensure_agent_home()
-            assert got == home.resolve()
-            agents_md = home / "AGENTS.md"
-            skills = home / ".agents" / "skills"
-            assert agents_md.exists(), "AGENTS.md must be provisioned"
-            assert skills.exists(), ".agents/skills must be provisioned"
-            # they point at the repo's canonical sources
-            assert agents_md.resolve() == (launcher._REPO_ROOT / "agents" / "contracts" / "verifier.md").resolve()
-            assert skills.resolve() == (launcher._REPO_ROOT / "agents" / "skills" / "verify").resolve()
-            # idempotent: a second call is a no-op and still valid
+            assert launcher.ensure_agent_home() == home.resolve()
+            assert (home / "AGENTS.md").resolve() == (
+                launcher._REPO_ROOT / "agents" / "contracts" / "verifier.md").resolve()
+            assert (home / ".agents" / "skills").resolve() == (
+                launcher._REPO_ROOT / "agents" / "skills" / "verify").resolve()
             launcher.ensure_agent_home()
-            assert agents_md.exists() and skills.exists()
+
+
+def test_ensure_agent_home_rejects_wrong_contract_link():
+    with tempfile.TemporaryDirectory(prefix="verify_home_") as tmp:
+        home = Path(tmp) / "agent"
+        home.mkdir()
+        wrong = Path(tmp) / "wrong.md"
+        wrong.write_text("wrong", encoding="utf-8")
+        (home / "AGENTS.md").symlink_to(wrong)
+        with _env(VERIFY_AGENT_HOME=str(home)):
+            with pytest.raises(RuntimeError, match="wrong target"):
+                launcher.ensure_agent_home()
 
 
 def main() -> None:
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print(f"  [ok] {name}")
-    print("ALL LAUNCHER TESTS PASSED")
+    raise SystemExit("run this module with pytest")
 
 
 if __name__ == "__main__":

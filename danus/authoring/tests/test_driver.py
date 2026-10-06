@@ -1,7 +1,7 @@
-"""Offline tests for danus.authoring.driver — the one-shot isolated codex driver.
+"""Offline tests for danus.authoring.driver — the one-shot isolated Pi driver.
 
-Uses the deterministic ``fake_codex.py`` stub (DANUS_CODEX_BIN) instead of a real
-codex: exercises stdin→stdout forwarding, the fresh-empty-cwd isolation, and the
+Uses the deterministic historical-name ``fake_codex.py`` stub (DANUS_PI_BIN):
+exercises stdin→stdout forwarding, the fresh-empty-cwd isolation, and the
 return-code / timeout plumbing. Zero network / API spend.
 
 Runs standalone (``python -m danus.authoring.tests.test_driver``) and under pytest.
@@ -9,6 +9,7 @@ Runs standalone (``python -m danus.authoring.tests.test_driver``) and under pyte
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -16,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from danus.authoring import driver
+from danus.authoring.common import classify_outcome
 
 from ._fixtures import env
 
@@ -28,8 +30,8 @@ def _ensure_fake_executable():
 
 def test_stdout_forwarded_verbatim():
     _ensure_fake_executable()
-    with env(DANUS_CODEX_BIN=str(FAKE)):
-        cp = driver.run_codex("please write the paper", timeout=60)
+    with env(DANUS_PI_BIN=str(FAKE)):
+        cp = driver.run_agent("please write the paper", timeout=60)
     assert cp.returncode == 0
     assert "\\documentclass{amsart}" in cp.stdout
     assert "\\end{document}" in cp.stdout
@@ -37,23 +39,24 @@ def test_stdout_forwarded_verbatim():
 
 def test_cwd_is_a_fresh_temp_dir():
     _ensure_fake_executable()
-    with env(DANUS_CODEX_BIN=str(FAKE)):
-        cp = driver.run_codex("[[FAKE:cwd]] print your cwd", timeout=60)
+    with env(DANUS_PI_BIN=str(FAKE)):
+        cp = driver.run_agent("[[FAKE:cwd]] print your cwd", timeout=60)
     cwd = cp.stdout.strip()
     # the driver hands codex a brand-new temp dir, NOT the caller's cwd
     assert cwd and cwd != os.getcwd()
-    assert "danus-authoring-codex-" in cwd
+    assert "danus-authoring-pi-" in cwd
     # and it is cleaned up afterwards (TemporaryDirectory context exited)
     assert not Path(cwd).exists()
 
 
 def test_nonzero_returncode_plumbed():
     _ensure_fake_executable()
-    with env(DANUS_CODEX_BIN=str(FAKE)):
-        cp = driver.run_codex("boom [[FAKE:exit=7]]", timeout=60)
+    with env(DANUS_PI_BIN=str(FAKE)):
+        cp = driver.run_agent("boom [[FAKE:exit=7]]", timeout=60)
     assert cp.returncode == 7
     assert cp.stdout.strip() == ""
     assert "forced nonzero exit" in cp.stderr
+    assert classify_outcome(cp)["status"] == "error"
 
 
 def test_timeout_raises():
@@ -62,32 +65,57 @@ def test_timeout_raises():
         sleeper = Path(d) / "sleeper.py"
         sleeper.write_text("#!/usr/bin/env python3\nimport time,sys\ntime.sleep(5)\n", encoding="utf-8")
         sleeper.chmod(sleeper.stat().st_mode | stat.S_IXUSR)
-        with env(DANUS_CODEX_BIN=str(sleeper)):
+        with env(DANUS_PI_BIN=str(sleeper)):
             try:
-                driver.run_codex("anything", timeout=1)
+                driver.run_agent("anything", timeout=1)
                 assert False, "should have timed out"
             except subprocess.TimeoutExpired:
                 pass
 
 
 def test_missing_binary_raises_filenotfound():
-    with env(DANUS_CODEX_BIN="/nonexistent/codex/binary"):
+    with env(DANUS_PI_BIN="/nonexistent/pi/binary"):
         try:
-            driver.run_codex("anything", timeout=60)
+            driver.run_agent("anything", timeout=60)
             assert False, "missing binary should raise FileNotFoundError"
         except FileNotFoundError:
             pass
 
 
+def test_diagnostics_stay_out_of_artifact_stdout():
+    _ensure_fake_executable()
+    with env(DANUS_PI_BIN=str(FAKE)):
+        cp = driver.run_agent("write [[FAKE:stderr]]", timeout=60)
+    assert cp.returncode == 0 and "diagnostic" not in cp.stdout
+    assert "fake_pi diagnostic" in cp.stderr
+
+
+def test_compatibility_alias_points_to_run_agent():
+    assert driver.run_codex is driver.run_agent
+
+
+def test_networked_driver_sets_verifier_role_and_read_only_tool_surface():
+    _ensure_fake_executable()
+    with env(DANUS_PI_BIN=str(FAKE), DANUS_PI_WEB_SEARCH_EXTENSION=None):
+        cp = driver.run_agent(
+            "[[FAKE:inspect]]", model="local-qwen/reference", thinking="low",
+            networked=True, timeout=60)
+    observed = json.loads(cp.stdout)
+    argv = observed["argv"]
+    assert observed["role"] == "verifier"
+    assert observed["profile"] == "author_networked_text"
+    assert argv[argv.index("--tools") + 1] == "search_arxiv_theorems,web_search"
+    assert not {"read", "write", "edit", "bash"}.intersection(
+        argv[argv.index("--tools") + 1].split(","))
+
+
 def test_neutral_default_model_and_effort():
     # the shared driver reads the NEUTRAL env vars for its defaults
-    with env(DANUS_MAIN_MODEL=None, DANUS_CODEX_MODEL="my-model",
-             DANUS_MAIN_EFFORT=None, DANUS_CODEX_EFFORT="low"):
+    with env(DANUS_CODEX_MODEL="my-model", DANUS_CODEX_EFFORT="low"):
         assert driver.default_model() == "my-model"
         assert driver.default_effort() == "low"
-    with env(DANUS_MAIN_MODEL=None, DANUS_CODEX_MODEL=None,
-             DANUS_MAIN_EFFORT=None, DANUS_CODEX_EFFORT=None):
-        assert driver.default_model() == driver.DEFAULT_MODEL == "gpt-5.6-sol"
+    with env(DANUS_CODEX_MODEL=None, DANUS_CODEX_EFFORT=None):
+        assert driver.default_model() == driver.DEFAULT_MODEL == "gpt-5.5"
         assert driver.default_effort() == driver.DEFAULT_EFFORT == "xhigh"
 
 

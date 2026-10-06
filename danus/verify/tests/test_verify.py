@@ -1,8 +1,8 @@
-"""Offline tests for danus.verify — no codex, no API spend.
+"""Offline tests for danus.verify — no real Pi or model use.
 
 Prechecks are pure-function unit-tested; the full request path (pre-checks →
-subprocess spawn → verification.json readback → verdict propagation) is exercised
-by pointing DANUS_CODEX_BIN at ``fake_codex.py`` (a deterministic stub) and calling the
+Pi subprocess spawn → JSONL parse → verdict propagation) is exercised by pointing
+DANUS_PI_BIN at ``fake_codex.py`` (a deterministic historical-name stub) and calling the
 ``/verify`` endpoint function directly (avoids an httpx TestClient dependency).
 
 Runs standalone (``python -m danus.verify.tests.test_verify``) and under pytest.
@@ -50,7 +50,10 @@ def _ensure_fake_executable():
 
 
 def _call(statement, proof, tmp):
-    with _env(DANUS_CODEX_BIN=str(FAKE)), \
+    with _env(DANUS_PI_BIN=str(FAKE)), \
+            _env(DANUS_PI_VERIFY_MODEL="local-qwen/test"), \
+            _env(DANUS_PI_VERIFY_THINKING="low"), \
+            _env(DANUS_VERIFY_TIMEOUT_SECONDS="0"), \
             _env(VERIFIER_RESULTS_DIR=str(Path(tmp) / "runs"), VERIFY_AGENT_HOME=str(tmp)):
         return verify(VerifyRequest(statement=statement, proof=proof))
 

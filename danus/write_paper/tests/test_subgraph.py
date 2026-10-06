@@ -41,21 +41,21 @@ _GOOD_TEX = (
 
 @contextmanager
 def _capture_codex(stdout=_GOOD_TEX, returncode=0):
-    """Fake ``server.driver.run_codex`` capturing the prompts it is driven with in
+    """Fake ``server.driver.run_agent`` capturing the prompts it is driven with in
     ``.prompts`` (so a test can assert what the tool assembled)."""
-    orig = server.driver.run_codex
+    orig = server.driver.run_agent
     state = {"prompts": []}
 
-    def fake(prompt, *, model, effort, timeout=0, networked=False, gateway_role="verifier"):
+    def fake(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier"):
         state["prompts"].append(prompt)
         return subprocess.CompletedProcess(args=["fake"], returncode=returncode,
                                            stdout=stdout, stderr="")
 
-    server.driver.run_codex = fake
+    server.driver.run_agent = fake
     try:
         yield state
     finally:
-        server.driver.run_codex = orig
+        server.driver.run_agent = orig
 
 
 def _blank_brief_headline(pdir: Path) -> None:

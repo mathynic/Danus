@@ -11,7 +11,10 @@ Invariants (load-bearing — see ARCHITECTURE.md §3):
     graph as files, writes nothing).
   - ``worker`` is the only role that can ``fact_submit`` (verifier-gated write).
 All three roles get ``search_arxiv_theorems`` (literature grounding); ``worker``
-and ``main`` additionally get ``fact_search`` (read view over verified facts).
+and ``main`` additionally get ``fact_search`` and ``fact_open`` for verified facts.
+The separately loaded Pi ``web_search`` extension mirrors literature access for
+main, worker, and verifier profiles; it is intentionally not a Python gateway
+tool and therefore does not appear in this table.
 """
 
 from __future__ import annotations
@@ -25,13 +28,14 @@ ALL_TOOLS: Tuple[str, ...] = (
     "gm_search",
     "fact_submit",
     "fact_search",
+    "fact_open",
     "fact_revoke",
     "search_arxiv_theorems",
 )
 
 ROLE_TOOLS: Dict[str, Tuple[str, ...]] = {
-    "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "search_arxiv_theorems"),
-    "main": ("gm_add", "gm_search", "fact_search", "fact_revoke", "search_arxiv_theorems"),
+    "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "fact_open", "search_arxiv_theorems"),
+    "main": ("gm_add", "gm_search", "fact_search", "fact_open", "fact_revoke", "search_arxiv_theorems"),
     "verifier": ("search_arxiv_theorems",),
     "all": ALL_TOOLS,
 }

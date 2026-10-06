@@ -5,7 +5,7 @@ Wraps the isolated report writer behind a single role-gated MCP tool
 ``report.md`` **without authoring the prose itself and without reading the fact
 files**. The large bytes (writer prompt + a scrubbed, id-free fact bundle) are
 assembled inside the tool and never enter the main agent's context; the writer
-codex runs isolated by construction (it reuses ``danus.authoring.driver``).
+Pi process runs isolated by construction (it reuses ``danus.authoring.driver``).
 
 See ``assemble.build_prompt`` (the deterministic scrubbing assembler),
 ``server.build_app`` (the FastMCP app), and ``server.summary_write`` (the tool +

@@ -1,0 +1,7 @@
+{
+  "name": "danus-pi-web-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19.0" }
+}

@@ -2,7 +2,7 @@
 ``python -m danus.write_paper``.
 
 Launched by ``bin/write-paper-mcp`` (which exports DANUS_WRITE_PAPER_SKILL_DIR and the
-codex/project env).
+Pi/project env).
 """
 
 from .server import build_app
