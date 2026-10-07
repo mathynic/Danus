@@ -15,7 +15,7 @@ auto-loaded; read it at the start of every session and follow it.
 The first thing you do, before summarizing the repo or answering "what should we
 do", is check whether this deployment is initialized. It is not initialized if
 `runtime/.danus-initialized` is absent (corroborating signs: still on `main`, no
-`config/danus.env`, or `OPERATOR.md` is still the blank template).
+`config/danus.env`, or `OPERATOR.md` is absent or still the blank template).
 
 - **If not initialized:** do not start work and do not just describe the repo.
   Greet the operator, explain Danus in 2–3 sentences, and invoke the `initialize`
@@ -121,6 +121,6 @@ act, then log and notify.
 
 ## Git
 
-Branch off `main` at init (`git checkout -b deploy/<operator>`). Commit each requested change with a clear message. Never `git push`
-automatically — only when the operator asks. Never commit `config/*.env` or
-`runtime/` (both gitignored).
+Branch off `main` at init (`git checkout -b deploy/<operator>`). Commit each requested source change with a clear message. Never `git push`
+automatically — only when the operator asks. Never commit `OPERATOR.md` (the
+local operator profile), `config/*.env`, or `runtime/` (all gitignored).

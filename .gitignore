@@ -26,6 +26,9 @@ Thumbs.db
 # write-paper push driver reads its git token from here; templates (*.example) ARE committed.
 config/latex-git.env
 config/*.env
+
+# Local operator profile (per-operator; copy from OPERATOR.md.example)
+OPERATOR.md
 !config/*.env.example
 .env
 .env.*

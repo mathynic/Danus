@@ -5,9 +5,12 @@
 > **long-term memory of the operator** —
 > the things it learns by asking and must not forget when the session ends. Keep it
 > short, factual, current; update in place (no duplicates). **No secrets here**
-> (tokens/keys go to `config/*.env`, gitignored). This file is committed.
+> (tokens/keys go to `config/*.env`, gitignored). `OPERATOR.md` is local and
+> gitignored: never commit it. This `.example` is the blank template; a fresh
+> deployment copies it to `OPERATOR.md`.
 >
-> On a fresh deployment this is the blank template — the `initialize` skill fills it.
+> On a fresh deployment `OPERATOR.md` is the blank template — the `initialize`
+> skill creates it from this file if absent, then fills it.
 
 ## Operator
 - **Name / how to address:** _(ask once; fill in)_

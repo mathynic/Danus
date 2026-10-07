@@ -12,7 +12,8 @@ Use their recorded language, or English until they specify one.
 
 ## Read before asking
 
-Read `OPERATOR.md`, `config/pi.env.example`, and `docs/pi-main-agent.md`.
+Read `OPERATOR.md` (if absent, create it by copying `OPERATOR.md.example`),
+`config/pi.env.example`, and `docs/pi-main-agent.md`.
 Check the initialization sentinel, current configuration (never print secrets),
 `bash scripts/check-pi.sh`, and Git availability/branch. Honor already recorded
 choices; do not repeat the interview for answers that are known.
@@ -64,8 +65,9 @@ fallback.
 - Mark `runtime/.danus-initialized` only after the operator profile, required
   model assignments, provider checks, and verify service are verified. An
   incomplete setup stays uninitialized. No worker starts during this interview.
-- Commit the profile and requested source changes locally when Git exists.
-  Never push without authorization, and never commit runtime or secret config.
+- `OPERATOR.md` is local and gitignored: never commit it. Commit only requested
+  source changes locally when Git exists. Never push without authorization, and
+  never commit the operator profile, runtime state, or secret config.
 
 ## Hand off
 
