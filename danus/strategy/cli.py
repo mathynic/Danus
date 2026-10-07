@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -62,14 +63,48 @@ def _claude_available(binary: str) -> bool:
     return os.path.isfile(binary) and os.access(binary, os.X_OK)
 
 
+def _save_failed_raw(project: Optional[str], raw: Optional[Dict[str, str]]) -> Optional[str]:
+    """Persist a failed consult's raw Pi stdout/stderr under ``<project>/spend/``
+    so the cause can be inspected later. Returns the stdout path, or None when
+    there is no project or nothing to save. Never raises."""
+    if not project or not raw or not (raw.get("stdout") or raw.get("stderr")):
+        return None
+    try:
+        d = Path(project) / "spend"
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        out = d / f"consult-failed-{stamp}.stdout.jsonl"
+        out.write_text(raw.get("stdout") or "", encoding="utf-8")
+        (d / f"consult-failed-{stamp}.stderr.txt").write_text(
+            raw.get("stderr") or "", encoding="utf-8")
+        return str(out)
+    except OSError:
+        return None
+
+
 def _write_out(path: str, res: Dict[str, Any]) -> None:
     """Write the consult envelope as operator-readable Markdown."""
     usage = res.get("usage") or {}
     if res.get("status") != "completed":
+        diag = res.get("diagnostics") or {}
+        extra = ""
+        if diag:
+            extra += (f"\n- stop reason: {diag.get('stop_reason')} · exit code: {diag.get('exit_code')} "
+                      f"· Pi retries: {len(diag.get('retries') or [])}")
+        if res.get("raw_output"):
+            extra += f"\n- raw Pi output: {res['raw_output']}"
+        partial = ""
+        if res.get("reply"):
+            partial = (
+                "\n## partial reply — UNVERIFIED, NOT a completed consult\n\n"
+                "The model returned this text but the call is marked failed (see the error), "
+                "so it may be truncated or incomplete. Do not record it as master_guidance "
+                "as-is; the main agent must decide whether to use any of it and say so.\n\n"
+                f"{res['reply']}\n")
         Path(path).write_text(
             f"# consult FAILED ({res.get('transport')}, effort={res.get('effort')})\n\n"
             f"The consult could not run; nothing was recorded as master_guidance.\n\n"
-            f"## error\n\n{res.get('error', '(none reported)')}\n",
+            f"## error\n\n{res.get('error', '(none reported)')}\n{extra}\n{partial}",
             encoding="utf-8")
         return
     if res.get("billing") == "pi_account_quota":
@@ -164,8 +199,10 @@ def main(argv: Optional[list] = None) -> int:
     if transport_name == "pi":
         cfg = load_pi_login_config()
         model = args.model or cfg.model
+        pi = None
         try:
-            res = PiLoginTransport(model, timeout=cfg.timeout).consult(
+            pi = PiLoginTransport(model, timeout=cfg.timeout)
+            res = pi.consult(
                 prompt, effort=args.effort, tools=args.tools,
                 max_output_tokens=args.max_output_tokens,
             )
@@ -174,8 +211,13 @@ def main(argv: Optional[list] = None) -> int:
             res["billing"] = "pi_account_quota"
             res["cost_usd"] = None
         if res.get("status") != "completed":
+            raw_path = _save_failed_raw(args.project, getattr(pi, "last_raw", None))
+            if raw_path:
+                res["raw_output"] = raw_path
             print(f"[consult] WARNING status={res.get('status')} (Pi-login consult did not "
-                  "complete; main agent should reason on its own)", file=sys.stderr, flush=True)
+                  f"complete: {res.get('error')}; main agent should reason on its own"
+                  + (f"; raw Pi output saved to {raw_path}" if raw_path else "") + ")",
+                  file=sys.stderr, flush=True)
         if args.project:
             res["project_total_usd"] = log_spend(args.project, res)
         if args.out:

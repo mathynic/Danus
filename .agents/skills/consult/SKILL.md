@@ -72,6 +72,20 @@ sides, then start the workers.
      are owned by `danus/strategy` — read them there; do not re-derive them here.
    - It is a **stateless gateway**: prompt in, reply out. It does **not** write the
      stores — you do, in the next step.
+   - **Allow it time.** A real consult takes from under a minute to several minutes
+     (observed 20 s to over 6 min at `--effort high`). Give the shell call a timeout
+     of **at least 900 s** (or run it in the background and poll the `--out` file),
+     and do not set `DANUS_CONSULT_PI_TIMEOUT` below ~900. A shell or transport
+     timeout produces an empty envelope and wastes the call; a retry with a shorter
+     limit or with `--tools none` to "speed it up" is the wrong response.
+   - **A failed `pi` consult may still carry a reply.** If `status="failed"` but the
+     `--out` file has a **partial reply** section, that text is UNVERIFIED and may be
+     truncated: never record it as `master_guidance` as-is. Read the `error`
+     (it names the stop reason / provider error), the `diagnostics`, and the saved
+     `raw_output` under `<project>/spend/consult-failed-*`. Retry once with the same
+     settings; if you use any of the partial text, say so and record it only as your
+     own judgment, not as the consult's guidance. Pi retries transient provider errors
+     itself, so a failure here is a genuine one.
    - **If the consult could not run**, the envelope comes back `status="failed"`
      with an `error` and an empty `reply` (exit non-zero) — e.g. the endpoint
      rejected the requested effort. There is nothing to record: do **not** publish

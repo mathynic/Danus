@@ -218,18 +218,18 @@ def parse_roles(spec: str) -> List[Tuple[str, str]]:
     ("high3","high"), ("xhigh","xhigh"), …]``. Returns (worker_name, base_role)
     pairs; the base role (digits stripped) drives the codex reasoning effort. The
     first worker of a base keeps the bare name; the rest get numeric suffixes.
-    Raises ``ValueError`` on a malformed/empty spec or a count < 1."""
+    A count of 0 (``"high:2,xhigh:0"``) explicitly requests no workers of that
+    role and is skipped. Raises ``ValueError`` on a malformed spec or when the
+    spec yields no workers at all."""
     out: List[Tuple[str, str]] = []
     for part in (p.strip() for p in spec.split(",") if p.strip()):
         m = _ROLE_RE.match(part)
         if not m:
             raise ValueError(f"bad role spec {part!r}; want e.g. high:3,xhigh:4")
         base, count = m.group(1), int(m.group(2))
-        if count < 1:
-            raise ValueError(f"role count must be >= 1: {part!r}")
-        for i in range(1, count + 1):
+        for i in range(1, count + 1):  # count 0 -> no workers of this role
             name = base if i == 1 else f"{base}{i}"
             out.append((name, base))
     if not out:
-        raise ValueError("empty role spec")
+        raise ValueError("role spec yields no workers (every count is 0 or the spec is empty)")
     return out

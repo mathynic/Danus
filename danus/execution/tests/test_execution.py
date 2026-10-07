@@ -65,8 +65,13 @@ def test_parse_roles_default_roster():
     assert dict(pairs)["high2"] == "high" and dict(pairs)["xhigh4"] == "xhigh"
 
 
+def test_parse_roles_zero_count_skips_role():
+    assert L.parse_roles("high:2,xhigh:0") == [("high", "high"), ("high2", "high")]
+    assert L.parse_roles("xhigh:0,high:1") == [("high", "high")]
+
+
 def test_parse_roles_rejects_bad_specs():
-    for bad in ["", "   ", "high:0", "high", "high:abc", ":3", "3:high"]:
+    for bad in ["", "   ", "high:0", "high:0,xhigh:0", "high", "high:abc", ":3", "3:high"]:
         try:
             L.parse_roles(bad)
             assert False, f"should reject {bad!r}"
@@ -233,12 +238,14 @@ def test_read_role_defaults_and_overrides(tmp: Path):
 
 # --- runner ---------------------------------------------------------------- #
 
-_NO_TMP = {test_parse_roles_default_roster, test_parse_roles_rejects_bad_specs,
+_NO_TMP = {test_parse_roles_default_roster, test_parse_roles_zero_count_skips_role,
+           test_parse_roles_rejects_bad_specs,
            test_worker_layout_paths, test_resolve_and_target}
 
 
 def main() -> None:
-    for t in [test_parse_roles_default_roster, test_parse_roles_rejects_bad_specs,
+    for t in [test_parse_roles_default_roster, test_parse_roles_zero_count_skips_role,
+              test_parse_roles_rejects_bad_specs,
               test_worker_layout_paths, test_resolve_and_target,
               test_do_new_scaffolds_project, test_do_new_refuses_existing,
               test_do_new_per_role_model_alias_resolves_configured_role_model,

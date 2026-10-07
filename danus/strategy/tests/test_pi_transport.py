@@ -122,3 +122,91 @@ def test_consult_tools_none_is_sealed(monkeypatch):
 def test_consult_sealed_rejects_tool_call(monkeypatch):
     res, _ = _run_consult(monkeypatch, WEB_TURN, "none")
     assert res["status"] == "failed"
+
+
+# ---- retry handling, diagnostics, failure artifacts -----------------------------
+
+def _retry_then_ok():
+    return "\n".join([
+        _msg_end("error", errorMessage="529 overloaded"),
+        _ev(type="auto_retry_start", attempt=1, maxAttempts=3, delayMs=2000,
+            errorMessage="529 overloaded"),
+        _ev(type="auto_retry_end", success=True, attempt=2),
+        _msg_end("stop", "recovered guidance"),
+    ])
+
+
+def test_retried_provider_error_does_not_fail_the_consult():
+    parsed = T._pi_parse(_retry_then_ok(), frozenset())
+    assert parsed["error"] is None
+    assert T._pi_text(parsed["final"]) == "recovered guidance"
+    d = parsed["diagnostics"]
+    assert d["assistant_errors"] == 1 and d["stop_reason"] == "stop"
+    assert d["retries"] == [{"attempt": 1, "error": "529 overloaded", "success": True}]
+
+
+def test_exhausted_retries_fail_with_provider_text():
+    out = "\n".join([
+        _msg_end("error", errorMessage="529 overloaded"),
+        _ev(type="auto_retry_start", attempt=1, errorMessage="529 overloaded"),
+        _ev(type="auto_retry_end", success=False, finalError="529 overloaded after 3 attempts"),
+    ])
+    parsed = T._pi_parse(out, frozenset())
+    assert "gave up" in parsed["error"] and "529 overloaded after 3 attempts" in parsed["error"]
+
+
+def test_final_error_message_is_reported_and_credentials_scrubbed():
+    out = _msg_end("error", "partial", errorMessage="401 Authorization: Bearer abcdefghijklmnopqrstuv failed")
+    parsed = T._pi_parse(out, frozenset())
+    assert "stopReason='error'" in parsed["error"] and "401" in parsed["error"]
+    stored = json.dumps([parsed["error"], parsed["diagnostics"]])  # what reaches the envelope
+    assert "abcdefghijklmnop" not in stored and "<redacted>" in parsed["error"]
+
+
+@pytest.mark.parametrize("stop", ["length", "maxTokens", "aborted", "weird"])
+def test_non_stop_final_reasons_fail(stop):
+    parsed = T._pi_parse(_msg_end(stop, "text"), frozenset())
+    assert parsed["error"] and repr(stop) in parsed["error"]
+
+
+def test_no_final_message_fails():
+    assert "no final" in T._pi_parse("not json\n", frozenset())["error"]
+
+
+def test_consult_envelope_carries_diagnostics_and_raw(monkeypatch):
+    res, _ = _run_consult(monkeypatch, _retry_then_ok(), "none")
+    assert res["status"] == "completed"
+    assert res["diagnostics"]["retries"][0]["success"] is True
+    assert res["diagnostics"]["exit_code"] == 0
+
+
+def test_timeout_message_is_actionable(monkeypatch):
+    def boom(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 5, output=b"partial-out", stderr="partial-err")
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(T.harness, "resolve_binary", lambda b: "pi")
+    pi = T.PiLoginTransport("p/m", timeout=5)
+    res = pi.consult("p", effort="high", tools="none", max_output_tokens=None)
+    assert res["status"] == "failed" and "timed out after 5s" in res["error"] and "900" in res["error"]
+    assert pi.last_raw == {"stdout": "partial-out", "stderr": "partial-err"}
+
+
+def test_cli_failed_run_writes_partial_reply_and_raw_output(monkeypatch, tmp_path):
+    from danus.strategy import cli
+    bad = _msg_end("length", "a long but truncated reply")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: types.SimpleNamespace(
+        returncode=0, stdout=bad, stderr="warn-text"))
+    monkeypatch.setattr(T.harness, "resolve_binary", lambda b: "pi")
+    monkeypatch.setattr(T.harness, "pi_web_extension_path", lambda: "/x/web.ts")
+    prompt, out, proj = tmp_path / "p.md", tmp_path / "out.md", tmp_path / "proj"
+    prompt.write_text("hello")
+    rc = cli.main(["--transport", "pi", "--tools", "none", "--file", str(prompt),
+                   "--out", str(out), "--project", str(proj)])
+    assert rc == 1
+    md = out.read_text(encoding="utf-8")
+    assert md.startswith("# consult FAILED") and "output limit" in md
+    assert "partial reply" in md and "a long but truncated reply" in md and "UNVERIFIED" in md
+    raws = list((proj / "spend").glob("consult-failed-*.stdout.jsonl"))
+    assert len(raws) == 1 and "truncated reply" in raws[0].read_text(encoding="utf-8")
+    assert list((proj / "spend").glob("consult-failed-*.stderr.txt"))[0].read_text() == "warn-text"
+    assert str(raws[0]) in md

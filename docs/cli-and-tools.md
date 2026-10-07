@@ -21,7 +21,7 @@ there is no default project.
 | verb | form | what it does |
 |---|---|---|
 | `list` | `danus list [--json]` | all projects + live worker counts + model |
-| `new` | `danus new <project> [--roles high:3] [--model M]` | scaffold a project + worker dirs; omit `--model` (or use `per-role`) for configured role models |
+| `new` | `danus new <project> [--roles high:3] [--model M]` | scaffold a project + worker dirs (a role count of `0`, e.g. `high:2,xhigh:0`, skips that role; at least one worker is required); omit `--model` (or use `per-role`) for configured role models |
 | `assign` | `danus assign <project>/<worker> (--task "…" \| --file P \| --stdin)` | write that worker's per-round `TASK.md` (**replaces**, not appends) |
 | `finalize` | `danus finalize <project> [--paper <paper_id>] [<fact_id> …]` | record the approved target theorem(s) in the paper's `TARGET.md` (what write-paper reads; default paper → `<project>/TARGET.md`, a non-default `--paper` → `<project>/papers/<paper_id>/TARGET.md`). **With no id:** print candidate terminal facts as suggestions (writes nothing) |
 | `start` | `danus start <project>[/<worker>] [--max-rounds N]` | launch worker loop(s); optional per-launch pilot cap, otherwise unlimited |

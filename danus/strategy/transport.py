@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -281,20 +282,40 @@ def _pi_text(message: Dict[str, Any]) -> str:
     ).strip()
 
 
-def _pi_final_message(
-    stdout: str, allowed_tools: frozenset = frozenset(),
-) -> tuple[Optional[Dict[str, Any]], Optional[str], List[str]]:
-    """Read the final assistant message; fail closed on Pi error/tool events.
+_SECRET_RE = re.compile(
+    r"(?i)(bearer\s+|api[_-]?key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{12,}")
+_OUTPUT_LIMIT_STOPS = ("length", "maxTokens", "tokenLimit")
+
+
+def _scrub(text: Any, limit: int = 400) -> str:
+    """Bound and de-credential provider error text before it is stored."""
+    s = " ".join(str(text or "").split())
+    return _SECRET_RE.sub(r"\1<redacted>", s)[:limit]
+
+
+def _pi_parse(stdout: str, allowed_tools: frozenset = frozenset()) -> Dict[str, Any]:
+    """Parse Pi's JSONL events into ``final`` / ``error`` / ``tool_calls`` /
+    ``diagnostics``.
+
+    Success is decided by the FINAL assistant message only (``stopReason ==
+    "stop"``, no ``errorMessage``). An earlier assistant turn that errored and was
+    then retried by Pi (``auto_retry_start`` / ``auto_retry_end``) does not fail
+    the consult, but is recorded in ``diagnostics.retries``. Pi giving up on its
+    retries, an output-limit stop, an abort, an unexpected tool call, or a run
+    that ends mid-tool-call all fail closed with the stop reason and provider
+    error text (scrubbed) in ``error``.
 
     ``allowed_tools`` names tools the consult may call (``web_search`` when web
-    access is on). Any other tool call is an error. Intermediate ``toolUse``
-    assistant messages are not final; a run that ends on one is an error.
+    access is on). Intermediate ``toolUse`` turns are not final.
     """
 
     final: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
-    tool_calls: List[str] = []
     last_stop: Optional[str] = None
+    tool_calls: List[str] = []
+    bad_tool: Optional[str] = None
+    retries: List[Dict[str, Any]] = []
+    retry_final_error: Optional[str] = None
+    assistant_errors = 0
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -302,28 +323,62 @@ def _pi_final_message(
             continue
         if not isinstance(event, dict):
             continue
-        event_type = event.get("type")
-        if event_type == "tool_execution_start":
+        etype = event.get("type")
+        if etype == "auto_retry_start":
+            retries.append({"attempt": event.get("attempt"),
+                            "error": _scrub(event.get("errorMessage"))})
+        elif etype == "auto_retry_end":
+            ok = bool(event.get("success"))
+            if retries:
+                retries[-1]["success"] = ok
+            retry_final_error = None if ok else _scrub(event.get("finalError") or "retries exhausted")
+        elif etype == "tool_execution_start":
             name = event.get("toolName")
             if name in allowed_tools:
                 tool_calls.append(name)
-            else:
-                error = "Pi consult emitted an unexpected tool call"
-            continue
-        message = event.get("message")
-        if event_type == "message_end" and isinstance(message, dict) \
-                and message.get("role") == "assistant":
-            last_stop = message.get("stopReason")
-            if message.get("errorMessage") or last_stop in ("error", "aborted"):
-                error = "Pi reported an assistant error"
-            if last_stop == "toolUse" and allowed_tools:
-                continue  # intermediate turn; the answer follows the tool result
-            if last_stop == "toolUse":
-                error = "Pi reported an assistant error"
-            final = message
-    if last_stop == "toolUse" and allowed_tools and error is None:
+            elif bad_tool is None:
+                bad_tool = str(name)
+        elif etype == "message_end":
+            message = event.get("message")
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                last_stop = message.get("stopReason")
+                if message.get("errorMessage") or last_stop in ("error", "aborted"):
+                    assistant_errors += 1
+                if last_stop == "toolUse" and allowed_tools:
+                    continue  # intermediate turn; the answer follows the tool result
+                final = message
+
+    stop = (final or {}).get("stopReason")
+    provider_error = _scrub((final or {}).get("errorMessage"))
+    error: Optional[str] = None
+    if bad_tool is not None:
+        error = f"Pi consult emitted an unexpected tool call: {_scrub(bad_tool, 80)}"
+    elif retry_final_error:
+        error = f"Pi gave up after retrying a provider error: {retry_final_error}"
+    elif final is None:
+        error = "Pi produced no final assistant message"
+    elif last_stop == "toolUse" and allowed_tools:
         error = "Pi consult ended while waiting on a tool result"
-    return final, error, tool_calls
+    elif provider_error or stop in ("error", "aborted"):
+        error = (f"Pi final assistant message ended with stopReason={stop!r}: "
+                 f"{provider_error or 'no error text'}")
+    elif stop in _OUTPUT_LIMIT_STOPS:
+        error = f"Pi consult hit the model output limit (stopReason={stop!r}); reply may be truncated"
+    elif stop != "stop":
+        error = f"Pi final assistant message ended with stopReason={stop!r}"
+    return {
+        "final": final, "error": error, "tool_calls": tool_calls,
+        "diagnostics": {"stop_reason": stop, "error_message": provider_error or None,
+                        "assistant_errors": assistant_errors, "retries": retries},
+    }
+
+
+def _pi_final_message(
+    stdout: str, allowed_tools: frozenset = frozenset(),
+) -> tuple[Optional[Dict[str, Any]], Optional[str], List[str]]:
+    """Compatibility wrapper around :func:`_pi_parse`."""
+    parsed = _pi_parse(stdout, allowed_tools)
+    return parsed["final"], parsed["error"], parsed["tool_calls"]
 
 
 class PiLoginTransport(Transport):
@@ -346,6 +401,9 @@ class PiLoginTransport(Transport):
     def __init__(self, model: str, *, timeout: float = 7200.0):
         self.model = model
         self.timeout = timeout
+        # Raw Pi output of the most recent call, kept so the CLI can persist it
+        # when the call fails (the envelope itself never carries it).
+        self.last_raw: Dict[str, str] = {}
 
     def consult(self, prompt, *, effort, tools, max_output_tokens, on_progress=None):
         del max_output_tokens, on_progress
@@ -366,7 +424,10 @@ class PiLoginTransport(Transport):
                     cwd=cwd, env=env,
                     timeout=self.timeout if self.timeout > 0 else None,
                 )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            def _txt(v):
+                return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
+            self.last_raw = {"stdout": _txt(exc.stdout), "stderr": _txt(exc.stderr)}
             return {
                 "transport": self.name, "model": self.model, "effort": effort,
                 "attempt": "pi-login", "status": "failed",
@@ -374,10 +435,14 @@ class PiLoginTransport(Transport):
                 "usage": {"input": None, "output": None, "reasoning": None},
                 "cost_usd": None, "billing": "pi_account_quota",
                 "tool_calls": [], "reasoning_summary": "", "reply": "",
-                "error": "Pi consult timed out",
+                "error": (f"Pi consult timed out after {self.timeout:.0f}s "
+                          "(DANUS_CONSULT_PI_TIMEOUT); a long consult can take several "
+                          "minutes, so allow at least 900s"),
             }
         elapsed = round(time.time() - t0, 1)
-        final, error, tool_calls = _pi_final_message(proc.stdout or "", allowed)
+        self.last_raw = {"stdout": proc.stdout or "", "stderr": proc.stderr or ""}
+        parsed = _pi_parse(proc.stdout or "", allowed)
+        final, error, tool_calls = parsed["final"], parsed["error"], parsed["tool_calls"]
         reply = _pi_text(final) if final else ""
         status = "completed" if proc.returncode == 0 and reply and not error else "failed"
         provider_usage = (final or {}).get("usage") or {}
@@ -392,9 +457,12 @@ class PiLoginTransport(Transport):
             },
             "cost_usd": None, "billing": "pi_account_quota",
             "tool_calls": tool_calls, "reasoning_summary": "", "reply": reply,
+            "diagnostics": {**parsed["diagnostics"], "exit_code": proc.returncode},
         }
         if status != "completed":
-            result["error"] = error or f"Pi consult did not complete (exit code {proc.returncode})"
+            result["error"] = error or (
+                f"Pi consult did not complete (exit code {proc.returncode}"
+                + (", empty reply" if not reply else "") + ")")
         return result
 
 

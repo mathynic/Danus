@@ -32,7 +32,7 @@ These live in `config/codex.env`. See `getting-started.md` §2 and
 |---|---|---|
 | `DANUS_CONSULT_TRANSPORT` | `gpt_pro` | `pi` \| `gpt_pro` \| `claude_api` \| `claude_code` \| `off` |
 | `DANUS_CONSULT_PI_MODEL` | `DANUS_PI_VERIFY_MODEL` | (pi) model using the verifier's Pi login |
-| `DANUS_CONSULT_PI_TIMEOUT` | `7200` | (pi) wall-clock limit in seconds; `0` disables it |
+| `DANUS_CONSULT_PI_TIMEOUT` | `7200` | (pi) wall-clock limit in seconds; `0` disables it. Real consults take 20 s to 6+ min, so keep this and any caller's shell timeout at 900 s or more |
 | `DANUS_CONSULT_API_KEY` | — | (gpt_pro) key for the OpenAI-compatible Responses API |
 | `DANUS_CONSULT_BASE_URL` | `https://api.openai.com/v1` | (gpt_pro) endpoint |
 | `DANUS_CONSULT_MODEL` | `gpt-5.5-pro` | (gpt_pro) model |
