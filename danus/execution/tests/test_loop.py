@@ -221,6 +221,34 @@ def test_main_max_rounds_cap(tmp: Path):
     assert st["round"] == 2 and st["last_rc"] == 0
 
 
+def test_main_relaunch_continues_round_numbers_and_keeps_old_logs(tmp: Path):
+    wl = _mk_worker(tmp)
+    wl.logs.mkdir(parents=True, exist_ok=True)
+    (wl.logs / "round_1.log").write_text("OLD1", encoding="utf-8")
+    (wl.logs / "round_7.log").write_text("OLD7", encoding="utf-8")
+    (wl.logs / "round_7.stderr.log").write_text("not a round log", encoding="utf-8")
+    seen = []
+    with _restore_sigterm(), _env(DANUS_ROUND_BEAT="0", DANUS_MAX_ROUNDS="2",
+                                  DANUS_MAX_CONSEC_FAILURES="0"):
+        _patch_run_round(lambda *a, **k: (seen.append(Path(a[3]).name) or 0))
+        try:
+            loop.main(str(wl.dir))
+        finally:
+            _unpatch_run_round()
+    assert seen == ["round_8.log", "round_9.log"]       # continues after the highest; cap is per launch
+    assert (wl.logs / "round_1.log").read_text() == "OLD1"
+    assert (wl.logs / "round_7.log").read_text() == "OLD7"
+    assert json.loads(wl.status.read_text())["round"] == 9
+
+
+def test_highest_round_ignores_other_files(tmp: Path):
+    assert loop._highest_round(tmp / "missing") == 0
+    logs = tmp / "logs"; logs.mkdir()
+    for n in ("round_3.log", "round_12.log", "round_5.stderr.log", "round_x.log", "notes.txt"):
+        (logs / n).write_text("", encoding="utf-8")
+    assert loop._highest_round(logs) == 12
+
+
 # --- main loop: consecutive-failure cap → error / rc 1 --------------------- #
 
 def test_main_consecutive_failure_cap(tmp: Path):
@@ -555,6 +583,8 @@ def main() -> None:
         test_cleanup_pid_keeps_foreign,
         test_cleanup_pid_swallows_oserror,
         test_main_beat_sleep_between_rounds,
+        test_main_relaunch_continues_round_numbers_and_keeps_old_logs,
+        test_highest_round_ignores_other_files,
         test_kickoff_mentions_worker_and_project,
         test_dunder_main_dispatches,
         test_dunder_main_usage_guard,

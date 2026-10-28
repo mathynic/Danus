@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -235,6 +236,18 @@ def _cleanup_pid(wl: L.WorkerLayout) -> None:
         pass
 
 
+def _highest_round(logs: Path) -> int:
+    """Highest ``round_<N>.log`` already on disk (0 if none). A relaunch continues
+    after it so earlier rounds' logs are never overwritten."""
+    best = 0
+    if logs.is_dir():
+        for p in logs.iterdir():
+            m = re.fullmatch(r"round_(\d+)\.log", p.name)
+            if m:
+                best = max(best, int(m.group(1)))
+    return best
+
+
 def main(worker_dir: str) -> int:
     wdir = Path(worker_dir).resolve()
     if not wdir.is_dir():
@@ -263,8 +276,13 @@ def main(worker_dir: str) -> int:
     signal.signal(signal.SIGTERM, _on_term)
 
     identity = _worker_identity(role)
-    write_status(wl, state="running", round=0, started_at=time.time(), **identity)
-    rnd = 0
+    # Round numbers continue across launches (logs are named by round), so a
+    # restart never overwrites the previous run's evidence. ``--max-rounds`` /
+    # DANUS_MAX_ROUNDS still caps the rounds run by THIS launch.
+    base = _highest_round(wl.logs)
+    write_status(wl, state="running", round=base, started_at=time.time(), **identity)
+    rnd = base
+    launched = 0
     consec_fail = 0
     try:
         while True:
@@ -275,11 +293,12 @@ def main(worker_dir: str) -> int:
             if _deadline_passed(project_dir):
                 write_status(wl, state="deadline", **identity)
                 break
-            if max_rounds and rnd >= max_rounds:
+            if max_rounds and launched >= max_rounds:
                 write_status(wl, state="max_rounds", **identity)
                 break
 
             rnd += 1
+            launched += 1
             log_path = wl.logs / f"round_{rnd}.log"
             write_status(wl, state="running", round=rnd, round_started_at=time.time(), **identity)
             rc = run_round(wl, role, prompt, log_path, hard_timeout)
