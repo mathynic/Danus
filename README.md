@@ -9,7 +9,8 @@
 </p>
 
 Danus orchestrates mathematical reasoning agents with fact-graph memory. A main
-agent (codex) steers a swarm of autonomous codex workers that prove; a
+agent running through the pinned Pi harness steers a swarm of autonomous Pi
+workers that prove; a
 cold-start verifier is the sole authority on correctness: a result becomes real
 only once it passes. Verified results accumulate in a content-addressed fact
 graph — the system's only source of truth — and a strategy loop (a strong
@@ -79,10 +80,10 @@ danus/                 the engine (installable Python package)
   strategy/            consult gateway (elaboration → strong model → master_guidance)
   integrations/        arXiv theorem search
   observability/       read-only dashboard
-  authoring/           shared one-shot isolated-codex driver for the two renderers below
+  authoring/           shared one-shot isolated-Pi driver for the two renderers below
   write_paper/         write-paper MCP service (fact graph → publishable LaTeX paper)
   human_summary/       human-summary MCP service (fact graph → progress-report PDF)
-agents/                codex agent contracts (main/worker/verifier) + worker & verify skills
+agents/                agent contracts (main/worker/verifier) + worker & verify skills
 .agents/skills/         main-agent skills: elaboration · consult · human-summary · initialize · write-paper
 bin/ scripts/ config/  runtime layer (wrappers, bootstrap/services/doctor, env templates)
 docs/                  human docs: getting started · concepts · operating guide · security & trust · …
@@ -92,23 +93,26 @@ examples/              unattended-ops examples + a toy project
 ## Quickstart
 
 ```bash
-# 1. provision the toolchain (Node + venv + codex CLI) into runtime/
+# 1. provision Node, Python, pinned Pi, and the Codex CLI into runtime/
 bash scripts/bootstrap.sh
 
-# 2. configure — copy the templates and fill in YOUR keys (never committed)
+# 2. configure Pi roles/providers and host preferences (never committed)
+cp config/pi.env.example config/pi.env
 cp config/danus.env.example config/danus.env
-cp config/codex.env.example config/codex.env      # BYO OpenAI-compatible endpoint + key
 
-# 3. health check + bring up the verify service (REQUIRED for any proving)
-bash scripts/doctor.sh
+# 3. authenticate and check the Pi harness and required web search
+bash scripts/setup-pi.sh login                    # when using Pi's OpenAI provider
+bash scripts/check-pi.sh
+CODEX_HOME="$HOME/.codex" bin/codex login         # native Linux codex_cli search login
+bash scripts/check-web-search.sh "OpenAI research"
+
+# 4. bring up the verify service (REQUIRED for any proving)
 bash scripts/services.sh up verify
+bash scripts/doctor.sh
 
-# 4. connect codex rooted at this repo dir; on first run it runs `initialize`.
-#    --dangerously-bypass-approvals-and-sandbox lets the main agent operate
-#    autonomously (no per-action approval prompts). That is the intended mode, but
-#    it means the agent acts with your shell privileges — run Danus on an isolated,
-#    disposable host, and read docs/security-and-trust.md first.
-codex --dangerously-bypass-approvals-and-sandbox
+# 5. start the Pi main agent; accept the project trust prompt on first launch,
+#    restart, then run /skill:initialize.
+bash bin/danus-main
 ```
 
 Everything runs on your own accounts. Workers and the verifier run through Pi.
@@ -116,6 +120,11 @@ The strategy consult can use the configured Pi login (`pi`, tool-free and
 stateless), an OpenAI-compatible API (`gpt_pro`, paid), the Anthropic API
 (`claude_api`, per-token), Claude Code subscription access (`claude_code`), or
 `off` to disable it.
+
+The default required `web_search` backend is a separate, one-shot Codex CLI
+researcher using an existing native Codex login. It does not select or replace
+any Pi role model. A legacy Codex execution path remains available for rollback;
+it is not the default worker/verifier harness.
 
 **Notes**
 

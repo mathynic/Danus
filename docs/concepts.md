@@ -23,16 +23,16 @@ verifier) decides; and a result only *exists* once that authority has accepted i
   surfaces (is this the answer? push the paper outward?), and set the spending and
   operating preferences. You talk to Danus in natural language through the main
   agent.
-- **The main agent (codex).** The orchestrator and your entry point. It
+- **The main agent (Pi).** The interactive orchestrator and your entry point. It
   **steers — it does not do the mathematics.** It sets up projects, runs the
   strategy loop, assigns work, monitors, and drives the report/paper skills. It
   *structurally cannot* fabricate a result (it has no `fact_submit` tool).
-- **The codex workers.** A swarm of autonomous `codex` sessions that actually
-  prove lemmas. Each runs a round loop: it reads its assignment and the shared
+- **The Pi workers.** A swarm of autonomous, fresh Pi rounds that actually prove
+  lemmas. Each round is non-sessioned: it reads its assignment and the shared
   state, picks proving skills, works, and submits results for verification. Workers
   run detached and resume from persisted memory, so no single crash loses verified
   work.
-- **The verifier.** A **cold-start** `codex` judge, started fresh for each check,
+- **The verifier.** A **cold-start** Pi judge, started fresh for each check,
   that is the **sole authority on correctness**. A result becomes a fact **if and
   only if** the verifier returns a `correct` verdict. It is an LLM, not a formal
   proof assistant — see `security-and-trust.md`.
@@ -95,11 +95,18 @@ new state:
    each worker its per-round assignment (`danus assign`).
 4. **Monitor** — watch progress; repeat when there is genuinely new state.
 
-The consult transport is configurable: **`gpt_pro`** (a paid OpenAI-compatible
-model, the default), **`claude_api`** (the Anthropic API, per-token BYO key),
-**`claude_code`** (your Claude subscription via the Claude Code CLI), or **`off`** (the
-main agent reasons on its own, no spend). Workers and the verifier always run on
-your own codex backend.
+The consult transport is configurable: **`pi`** (a stateless Pi call using its
+configured provider login), **`gpt_pro`** (a paid OpenAI-compatible model, the
+default), **`claude_api`** (the Anthropic API, per-token BYO key),
+**`claude_code`** (your Claude subscription via the Claude Code CLI), or **`off`**
+(the main agent reasons on its own, no consult spend). Main, worker, verifier,
+and authoring Pi assignments are explicit and independent in `config/pi.env`;
+Danus never silently changes a role's provider or model.
+
+Research profiles also receive `web_search`. Its required default backend is a
+separate one-shot Codex CLI researcher using an existing native login. That
+search subprocess is not the worker/verifier harness and does not change any Pi
+role assignment.
 
 ## The lifecycle of a project
 
@@ -114,8 +121,9 @@ initialize ─▶ new project ─▶ strategy loop ⇄ worker swarm ─▶ verif
                                                                (publishable LaTeX)
 ```
 
-- **initialize** — first-run setup: your profile, the codex backend, the consult
-  transport, the git branch, the spend ceiling; brings the verify service up.
+- **initialize** — first-run setup: your profile, Pi role/provider assignments,
+  web-search readiness, consult transport, git branch, and spend ceiling; brings
+  the verify service up.
 - **new** — create a project (`PROBLEM.md` + a worker roster). One project = one
   problem, its own memory and fact graph.
 - **strategy ⇄ workers** — the loop above; workers prove, submit, and the fact

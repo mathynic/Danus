@@ -52,14 +52,16 @@ check the graph instead of blindly rewriting or resubmitting.
 
 ## Launched by
 
-`bin/danus-mcp` (role=main, for codex via `.codex/config.toml`); each worker's
-`.codex/config.toml` (role=worker); the verify launcher injects it (role=verifier) so
-the judge can call `search_arxiv_theorems`. Config (`DANUS_PROJECT_DIR`,
+The Pi `danus-tools` extension starts the gateway with the role and environment
+selected for the interactive main agent, worker round, or verifier call. The
+verify launcher supplies the verifier profile so the judge receives only its
+read-only literature surface. `bin/danus-mcp` and `.codex/config.toml` remain as
+the legacy Codex compatibility path. Config (`DANUS_PROJECT_DIR`,
 `DANUS_AGENTS_ROOT`, `DANUS_VERIFY_URL`, role, author) is read at **call time**.
 
 ## Pinned interfaces (ARCHITECTURE §4 — change both ends together)
 
-The 6-tool set + role table; `python -m danus.gateway` launch; the verify HTTP seam.
+The 7-tool union + role table; `python -m danus.gateway` launch; the verify HTTP seam.
 
 ## Tests
 

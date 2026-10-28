@@ -8,7 +8,7 @@ is enforced, and where a human should stay in the loop.
 
 Danus's entire notion of truth rests on the **verifier**: a result becomes a fact
 **if and only if** the verifier returns a `correct` verdict. That verifier is a
-**cold-start `codex` (LLM) judge**, not a formal proof assistant (no Lean/Coq/…),
+**cold-start Pi-hosted LLM judge**, not a formal proof assistant (no Lean/Coq/…),
 and by default **there is no human in the loop.**
 
 Consequences you must internalize:
@@ -39,9 +39,13 @@ The role table (`danus/gateway/roles.py`):
 
 | role | tools it can see |
 |---|---|
-| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `search_arxiv_theorems` |
-| **main** (the orchestrator) | `gm_add`, `gm_search`, `fact_search`, `fact_revoke`, `search_arxiv_theorems` — **no `fact_submit`** |
+| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems` |
+| **main** (the orchestrator) | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems` — **no `fact_submit`** |
 | **verifier** | `search_arxiv_theorems` **only** (read-only) |
+
+The separately loaded Pi web-search extension adds `web_search` to research
+profiles without changing this gateway permission table. It cannot write the
+truth stores.
 
 Load-bearing separations:
 
@@ -66,17 +70,21 @@ state machine, not a suggestion:
 If the verify service is unreachable, `fact_submit` returns a clean error and
 writes nothing — nothing is silently accepted.
 
-## 4. The verifier runs with the sandbox bypassed — trust its home and isolate the host
+## 4. Pi auto-approves the selected tools — trust the profiles and isolate the host
 
-The worker and verifier `codex` sessions are launched with
-`--dangerously-bypass-approvals-and-sandbox`. This is required for autonomous
-operation, and it means Danus's host-level safety rests on two assumptions you must
-uphold:
+Worker and verifier calls are fresh `--no-session` Pi processes. Danus disables
+ambient extensions, loads only the selected Danus/search extensions, and uses
+`--approve` so autonomous calls do not pause for per-tool confirmation. The
+verifier additionally receives an explicit read/search-only tool list. These
+controls constrain the agent-facing surface, but the role gate is not an OS
+sandbox: available tools execute with the host user's privileges. Host-level
+safety therefore rests on two assumptions you must uphold:
 
-- **The agent home is trusted.** The verifier runs inside a fixed `AGENT_HOME`
-  (its contract + skills). Treat that directory — and the worker/verifier prompts and
-  skills — as **trusted code**: a malicious or tampered prompt/skill could act with
-  the privileges of the process.
+- **The profiles are trusted.** Treat the worker/verifier contracts, skills, Pi
+  extensions, and verifier agent home as **trusted code**: malicious or tampered
+  material could act with the privileges of the process. The interactive main
+  agent requires an explicit Pi project-trust decision before local extensions
+  execute.
 - **The host is isolated / disposable.** Run Danus on a host you are willing to let
   autonomous agents operate on (a dedicated VM/container/pod), not your workstation
   with access to unrelated data.
@@ -95,12 +103,17 @@ not expose these to an untrusted network.)
 
 ## 6. Secrets: bring your own key, never committed
 
-- All credentials (codex backend key, consult key, LaTeX-git token) live **only** in
-  gitignored `config/*.env` files. The tree ships `*.env.example` placeholders only —
-  **no working key is committed.**
-- The codex backend key is **read at run time from an environment variable**; it is
-  **not** written into any config file that Danus generates (e.g. the codex
-  `config.toml` references the env var name, not the value).
+- BYO Pi-provider keys, consult keys, the TypeSafe key, optional search API keys,
+  and the LaTeX-git token live only in gitignored `config/*.env` files or the
+  process environment. The tree ships `*.env.example` placeholders only — **no
+  working key is committed.**
+- Pi OAuth material lives under gitignored `PI_CODING_AGENT_DIR` (normally
+  `runtime/pi-agent`). The default `codex_cli` search backend uses an existing
+  native Codex OAuth store; the bridge does not copy those credentials into Pi or
+  Danus configuration.
+- Legacy Codex API compatibility reads its key at run time from an environment
+  variable; generated Codex configuration names that variable and does not embed
+  the value.
 - Before any commit, confirm `git status` shows no `config/*.env` and no `runtime/`.
 
 ## 7. The deterministic pre-checks (a safety net, and a caveat)

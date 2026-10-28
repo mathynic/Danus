@@ -15,7 +15,7 @@
 DANUS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 export DANUS_ROOT
 
-# 0) codex backend (BYO OpenAI-compatible endpoint + key; gitignored)
+# 0) optional legacy Codex backend (BYO endpoint + key; gitignored)
 if [ -f "$DANUS_ROOT/config/codex.env" ]; then
   set -a; . "$DANUS_ROOT/config/codex.env"; set +a
 fi

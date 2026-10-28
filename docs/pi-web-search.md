@@ -52,7 +52,7 @@ instructions embedded in results. A verifier must leave a gap or `unverifiable`
 result when the available source material is insufficient. Search does not supply
 full pages or a PDF-reading tool to networked authoring.
 
-## Optional Codex CLI researcher
+## Codex CLI researcher details
 
 `DANUS_WEB_SEARCH_BACKEND` defaults to `codex_cli`; restart the relevant Danus
 processes after changing it. `DANUS_CODEX_SEARCH_MODEL=gpt-5.6-luna` and
@@ -78,6 +78,18 @@ bridge searches PATH and then the installed Windows desktop bundle.
 defaulting to the native user's `~/.codex`. Run that native CLI's `login` command
 if needed. The bridge does not copy credentials or inherit Danus's legacy
 Codex provider configuration/API keys.
+
+For a native Linux deployment using the CLI provisioned by bootstrap, authenticate
+the bridge's default home explicitly:
+
+```bash
+CODEX_HOME="$HOME/.codex" bin/codex login
+```
+
+The ordinary Danus wrapper environment defaults `CODEX_HOME` to
+`runtime/codex-home` for the legacy rollback path, so omitting the inline override
+would authenticate a different store. On WSL, log in through the selected native
+Windows CLI/home instead.
 
 The CLI uses a read-only sandbox, no approvals, ignores user configuration and
 project rules, and disables shell, agent, MCP-app/plugin discovery and other

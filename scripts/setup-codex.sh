@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Configure the codex backend used by the workers + the verifier.
+# Configure the retained Codex execution/rollback backend. Normal main, worker,
+# verifier, and authoring roles use Pi assignments from config/pi.env.
 #
 #   bash scripts/setup-codex.sh api      # use your BYO OpenAI-compatible endpoint
 #                                        # from config/codex.env — no login needed

@@ -394,7 +394,7 @@ def _stop_one(wl: L.WorkerLayout, force: bool) -> str:
             return "not-running"
         wl.stop.touch()      # graceful: loop exits at round boundary
         return "stopping (graceful)"
-    # force: kill the loop's process group (loop + its codex child), then SIGKILL
+    # force: kill the loop's process group (loop + its Pi child), then SIGKILL
     if not _alive(pid):
         wl.pid.unlink(missing_ok=True)
         return "not-running"

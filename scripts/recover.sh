@@ -4,8 +4,8 @@
 #
 #   bash scripts/recover.sh
 #
-# All memory/state lives under this repo (+ runtime/): codex auth, every
-# project's fact graph + global memory, OPERATOR.md. Recovery only (1) rebuilds
+# All Danus-managed memory/state lives under this repo (+ runtime/): Pi auth,
+# every project's fact graph + global memory, OPERATOR.md. Recovery only (1) rebuilds
 # the toolchain (notably the venv, whose base interpreter can go dangling if the
 # host python moved) and (2) restarts the services that were running. Idempotent;
 # safe to run anytime.
@@ -14,7 +14,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/env.sh"
 
-echo "== [1/4] rebuild toolchain (bootstrap: validates/recreates the venv, codex provider) =="
+echo "== [1/4] rebuild toolchain (bootstrap: validates venv, Pi, extensions, and CLI tools) =="
 bash "$HERE/bootstrap.sh" || { echo "recover: bootstrap failed — fix that first"; exit 1; }
 
 echo "== [2/4] clear stale pidfiles (the processes died with the host) =="
@@ -35,12 +35,10 @@ else
 fi
 
 echo "== [4/4] health =="
-if [ "${CODEX_BACKEND:-api}" = "api" ]; then
-  bash "$HERE/check-codex.sh" 2>/dev/null | sed 's/^/  codex: /' || true
-else
-  env CODEX_HOME="$CODEX_HOME" "$DANUS_ROOT/bin/codex" login status >/dev/null 2>&1 \
-    && echo "  codex: login ok (chatgpt, $CODEX_HOME)" \
-    || echo "  codex: NOT logged in (scripts/setup-codex.sh login)"
+bash "$HERE/check-pi.sh" 2>/dev/null | sed 's/^/  pi: /' || true
+echo "  web-search backend: ${DANUS_WEB_SEARCH_BACKEND:-unset} (live check: scripts/check-web-search.sh)"
+if [ -f "$DANUS_ROOT/config/codex.env" ]; then
+  bash "$HERE/check-codex.sh" 2>/dev/null | sed 's/^/  legacy-codex: /' || true
 fi
 bash "$HERE/services.sh" status
 echo "done — recovery complete."

@@ -1,7 +1,8 @@
 """Run the danus gateway as a stdio MCP server: ``python -m danus.gateway``.
 
 Role is taken from ``DANUS_ROLE`` (env). Launched by ``bin/danus-mcp`` (main) and
-by each worker's ``.codex/config.toml`` (worker) / the verifier's ``-c`` override.
+by the Pi danus-tools extension for main, worker, and verifier profiles. The
+historical Codex configuration remains available as a rollback path.
 """
 
 from .server import build_app

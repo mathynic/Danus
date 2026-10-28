@@ -1,7 +1,7 @@
 # Danus — Operating Guide
 
 How to run a project end to end, from the operator's seat. You do this by **talking
-to the main agent** (codex) in natural language; it runs the CLI verbs and
+to the main agent** (Pi) in natural language; it runs the CLI verbs and
 tools for you. Read `concepts.md` first; set up with `getting-started.md`.
 
 > This guide describes the human workflow. Command/tool details are in
@@ -23,11 +23,14 @@ spend past the ceiling?); everything else the main agent acts on and reports.
 
 ## 0. First session — initialize
 
-On a fresh deployment the main agent runs `initialize`: it interviews you (how to
-address you + language, git branch off `main`, spend ceiling, consult transport,
-codex backend), fills `OPERATOR.md` + `config/danus.env`, brings up the verify
-service, and marks `runtime/.danus-initialized`. After that, every session
-re-reads your `OPERATOR.md` and the project's `PROBLEM.md`.
+On a fresh deployment, launch `bash bin/danus-main`, review Pi's project trust
+prompt, restart after accepting it, and invoke `/skill:initialize`. The skill
+interviews you (how to address you + language, git branch off `main`, spend
+ceiling, consult transport, Pi role/provider assignments, and web-search
+readiness), fills `OPERATOR.md` plus missing ignored configuration, brings up the
+verify service, and marks `runtime/.danus-initialized`. After that, every session
+re-reads your `OPERATOR.md` and the project's `PROBLEM.md`. See
+`pi-main-agent.md` for launcher and model details.
 
 ## 1. Start a project
 
@@ -54,7 +57,7 @@ new state:
 1. **Elaborate** — distill the shared stores into a high-signal synthesis (verdict,
    closed routes, dangers, the missing bridge lemmas). *(the `elaboration` skill)*
 2. **Consult** — send that to a strong model. *(the `consult` skill; `gpt_pro`
-   by default, `claude_api`, `claude_code`, or `off`)*
+   by default, or `pi`, `claude_api`, `claude_code`, or `off`)*
 3. **Assign** — record the reply as `master_guidance` and give each worker its
    per-round task (`danus assign`).
 4. **Monitor** — watch `danus status` / the dashboard; repeat when there is new

@@ -5,15 +5,70 @@ files; **no path or secret is hardcoded** elsewhere. `scripts/env.sh` sources th
 chain and fills defaults:
 
 ```
-config/codex.env  →  config/danus.env  →  runtime/runtime.env  →  built-in defaults
-   (BYO backend)      (host/account)      (machine paths, auto)   (scripts/env.sh)
+config/codex.env → config/pi.env → config/danus.env → runtime/runtime.env → defaults
+ (legacy Codex)     (Pi roles)      (host/consult)     (machine paths)
 ```
+
+Files are sourced left to right; a later explicit value overrides an earlier
+one. `config/pi.env` is the canonical home for Pi role/provider assignments,
+web-search selection, and the TypeSafe key. `config/codex.env` exists for the
+legacy Codex execution path, not for normal workers or verification.
 
 Only `*.env.example` templates are committed; copy them to the real names and edit.
 The `bin/` wrappers source `env.sh` for you. Values below are the defaults from
 `scripts/env.sh` / `config/danus.env.example`.
 
-## Codex backend (workers + verifier)
+## Pi harness and role assignments
+
+Pi runs the interactive main agent, worker rounds, proof verifier, and isolated
+paper/report agents. Each role assignment is explicit; no service silently
+inherits another role's model and no unavailable provider triggers an automatic
+fallback.
+
+| variable | default | applies to |
+|---|---|---|
+| `DANUS_PI_VERSION` | `1.0.4` | pinned Pi runtime installed by bootstrap |
+| `PI_CODING_AGENT_DIR` | `runtime/pi-agent` | isolated Pi auth/model state (gitignored) |
+| `DANUS_PI_MAIN_MODEL` / `_THINKING` | explicit | interactive main planner/orchestrator |
+| `DANUS_PI_HIGH_MODEL` / `_THINKING` | explicit | high-effort workers |
+| `DANUS_PI_XHIGH_MODEL` / `_THINKING` | explicit | extra-high-effort workers |
+| `DANUS_PI_WORKER_<NAME>_MODEL` / `_THINKING` | optional | override a specific worker before its class assignment |
+| `DANUS_PI_VERIFY_MODEL` / `_THINKING` | required | proof verifier |
+| `DANUS_PI_WRITE_PAPER_MODEL` / `_THINKING` | required | offline paper writer/auditor/reviser |
+| `DANUS_PI_HUMAN_SUMMARY_MODEL` / `_THINKING` | required | offline human-summary writer |
+| `DANUS_PI_REFERENCE_VERIFY_MODEL` / `_THINKING` | required | networked reference verifier |
+| `DANUS_PI_QWEN_ENABLED` | `0` | opt-in local Qwen provider |
+
+`config/pi.env` defines reusable model aliases so assignments stay readable.
+Because it is sourced as Bash, role settings may use `${NAME}` expansion. Run
+`bash scripts/setup-pi.sh login` for Pi's OpenAI login and
+`bash scripts/check-pi.sh` after changing provider or role settings. OAuth data
+stays in `PI_CODING_AGENT_DIR`; BYO provider keys remain in ignored config or the
+process environment.
+
+## Required web search
+
+All research profiles load `web_search`; `off` is rejected. The default backend
+is an independent one-shot Codex CLI researcher and does not select a Pi model.
+
+| variable | default | meaning |
+|---|---|---|
+| `DANUS_WEB_SEARCH_BACKEND` | `codex_cli` | `codex_cli`, `mwmbl`, `searxng`, or `brave` |
+| `DANUS_CODEX_SEARCH_MODEL` | `gpt-5.6-luna` | model used only by the one-shot Codex researcher |
+| `DANUS_CODEX_SEARCH_THINKING` | `low` | researcher reasoning effort |
+| `DANUS_CODEX_SEARCH_BIN` | discovered | optional native Codex CLI path |
+| `DANUS_CODEX_SEARCH_HOME` | native `~/.codex` | existing native Codex login home |
+| `DANUS_CODEX_SEARCH_PYTHON` | native Python | bridge interpreter, explicit for WSL/Windows crossings |
+| `DANUS_PI_WEB_SEARCH_EXTENSION` | bundled | optional explicit Pi web-search extension path |
+
+See `pi-web-search.md`; validate with
+`bash scripts/check-web-search.sh "diagnostic query"`. This live check consumes
+the selected backend's normal allowance.
+
+## Legacy Codex compatibility
+
+These settings configure the retained Codex execution/rollback path. They do
+not run the default main, worker, verifier, or authoring roles.
 
 | variable | default | meaning |
 |---|---|---|
@@ -23,8 +78,8 @@ The `bin/` wrappers source `env.sh` for you. Values below are the defaults from
 | `CODEX_API_MODEL` | `gpt-5.5` | (api) backend model |
 | `DANUS_CODEX_API_KEY` | — | (api) key, **read at run time**, never stored in a file |
 
-These live in `config/codex.env`. See `getting-started.md` §2 and
-`scripts/setup-codex.sh`.
+These live in `config/codex.env`. See `scripts/setup-codex.sh` and use
+`scripts/check-codex.sh` only when exercising this compatibility path.
 
 ## Strategy consult (the system's brain)
 
@@ -84,36 +139,16 @@ classical BM25 ranking and the reason (for example `missing_api_key`) is reporte
 in the response's `retrieval` field. Pagination cursors are valid only for the
 gateway process that issued them.
 
-## Models & thinking
+## Legacy execution defaults
 
-Workers, proof verification, and isolated paper/report authoring use Pi. Every
-role assignment is explicit so one service never silently inherits another
-service's model. The Codex variables remain only for rollback and execution paths
-not yet migrated.
+The neutral Codex variables remain only for rollback and execution paths not yet
+migrated. Pi assignments are defined in the first section above.
 
 | variable | default | applies to |
 |---|---|---|
-| `DANUS_CODEX_BIN` | `<repo>/bin/codex`, else `codex` on PATH | all codex calls |
-| `DANUS_CODEX_MODEL` | `gpt-5.5` | neutral default (all sites) |
-| `DANUS_CODEX_EFFORT` | `xhigh` | neutral default effort (all sites) |
-| `DANUS_PI_MAIN_MODEL` / `_THINKING` | explicit | interactive main planner/orchestrator |
-| `DANUS_PI_HIGH_MODEL` / `_THINKING` | explicit | high-effort workers |
-| `DANUS_PI_XHIGH_MODEL` / `_THINKING` | explicit | extra-high-effort workers |
-| `DANUS_PI_WORKER_<NAME>_MODEL` / `_THINKING` | optional | override a specific worker slot before its class setting (for example, `DANUS_PI_WORKER_HIGH3_MODEL`) |
-| `DANUS_PI_VERIFY_MODEL` / `_THINKING` | required | proof verifier |
-| `DANUS_PI_QWEN_ENABLED` | `0` | opt-in local Qwen provider; keep `0` to prevent accidental launcher/server use |
-| `DANUS_PI_WRITE_PAPER_MODEL` / `_THINKING` | required | offline paper writer/auditor/reviser |
-| `DANUS_PI_HUMAN_SUMMARY_MODEL` / `_THINKING` | required | offline human-summary writer |
-| `DANUS_PI_REFERENCE_VERIFY_MODEL` / `_THINKING` | required | networked reference verifier |
-| `DANUS_PI_WEB_SEARCH_EXTENSION` | empty | optional explicit extension registering `web_search`; empty uses the bundled extension |
-
-`config/pi.env` defines reusable, namespaced model IDs so role assignments stay
-readable: `DANUS_PI_WORKER_LUNA_MODEL` → `openai/gpt-6-luna`,
-`DANUS_PI_MODEL_SOL61` → `openai/gpt-6.1-sol`, and
-`DANUS_PI_MODEL_DSV41` → `opencode-go/deepseek-v4.1-flash`. Since the config is
-sourced as Bash, role settings can reference them with `${DANUS_PI_WORKER_LUNA_MODEL}`-style
-expansions; launchers still receive the full Pi model ID. `DANUS_PI_MODEL_DSV41`
-is the default for the `high` worker class and the proof verifier.
+| `DANUS_CODEX_BIN` | `<repo>/bin/codex`, else `codex` on PATH | legacy Codex calls |
+| `DANUS_CODEX_MODEL` | `gpt-5.5` | neutral compatibility default |
+| `DANUS_CODEX_EFFORT` | `xhigh` | compatibility-path effort |
 
 ## Ports (all loopback)
 

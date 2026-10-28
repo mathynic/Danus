@@ -16,7 +16,7 @@
 #   6) node skill deps    -> human-summary/node_modules (markdown-it/katex, soft)
 #   7) writes runtime/runtime.env (machine paths read by scripts/env.sh)
 #   8) configures keyless local-Qwen metadata under runtime/pi-agent
-#   9) if config/codex.env holds a real BYO key, writes the codex model_provider
+#   9) optionally configures the retained Codex rollback provider
 # =============================================================================
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,7 +85,7 @@ fi
 
 # --- 2b) the danus package itself (editable install) ------------------------
 # Workers' MCP gateway, the verify service, and the bin/ wrappers all run
-# `python -m danus.*` from arbitrary cwds (worker dirs, codex sessions), so the
+# `python -m danus.*` from arbitrary cwds (worker dirs, Pi calls), so the
 # package must live on the venv's sys.path — cwd-on-sys.path only helps at the
 # repo root. Editable, so a `git pull` needs no re-install. Validate from a
 # neutral cwd: at the repo root a missing install is masked (cwd is sys.path[0]).
@@ -182,7 +182,7 @@ log "wrote $RT/runtime.env"
 bash "$DANUS_ROOT/scripts/setup-pi.sh" configure 2>&1 | sed 's/^/[bootstrap] /' \
   || { log "FATAL: could not configure the Pi local provider"; exit 1; }
 
-# --- 9) codex backend = your BYO API key (config/codex.env) ------------------
+# --- 9) optional legacy Codex backend (config/codex.env) ---------------------
 # Writes the model_provider into $CODEX_HOME/config.toml (no ChatGPT login).
 # Guard: only if config/codex.env exists with a real (non-placeholder) key.
 . "$DANUS_ROOT/scripts/env.sh" >/dev/null 2>&1 || true
@@ -192,14 +192,14 @@ if [ "${CODEX_BACKEND:-api}" = "api" ] \
   bash "$DANUS_ROOT/scripts/setup-codex.sh" api 2>&1 | sed 's/^/[bootstrap] /' \
     || log "WARN: could not write the codex api provider config"
 else
-  log "codex api provider NOT written — fill config/codex.env (cp config/codex.env.example)"
-  log "  with your BYO endpoint + key, then re-run bootstrap (or: scripts/setup-codex.sh api)"
+  log "legacy Codex provider not configured (optional; normal roles use Pi)"
 fi
 
 log "done. Next:"
-log "  1) cp config/danus.env.example config/danus.env   # and edit (optional)"
-log "  2) cp config/codex.env.example config/codex.env    # fill BYO endpoint + key"
-log "  3) bash scripts/setup-pi.sh login                  # if Pi OAuth is not already active"
-log "  4) bash scripts/check-pi.sh                        # Pi auth/model/server readiness"
-log "  5) bash scripts/check-codex.sh                     # legacy rollback-path health"
-log "  6) bash scripts/doctor.sh                          # full health check"
+log "  1) cp config/pi.env.example config/pi.env          # review roles/providers/search"
+log "  2) cp config/danus.env.example config/danus.env    # host/consult preferences"
+log "  3) bash scripts/setup-pi.sh login                  # if selected Pi provider needs OAuth"
+log "  4) bash scripts/check-pi.sh                        # Pi auth/model readiness"
+log "  5) bash scripts/check-web-search.sh 'OpenAI research'"
+log "  6) bash scripts/services.sh up verify && bash scripts/doctor.sh"
+log "  optional rollback: copy config/codex.env.example and run scripts/setup-codex.sh"

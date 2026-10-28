@@ -887,7 +887,7 @@ def reference_audit(project: Optional[str] = None,
     """Audit the paper's bibliography: the auditor reads ONLY ``main.tex`` + the
     reference ledger (no facts, no style guide) and **flags** entries it cannot
     vouch for — it has no tools and no network. The ONLINE verification of the
-    flags is ``reference_verify``'s job (the reference verifier: networked codex,
+    flags is ``reference_verify``'s job (the reference verifier: networked Pi,
     gateway ``search_arxiv_theorems`` + web_search); the auditor only flags. Writes
     NO ``main.tex``. Returns ``{findings, ledger_path, status, returncode, log_path}`` where
     ``findings`` is the auditor's report text (small) — feed it to ``reference_verify``."""
@@ -918,7 +918,7 @@ def reference_audit(project: Optional[str] = None,
 _VALID_VERDICTS = {"verified", "corrected", "rejected", "unverifiable", "retarget-internal"}
 # The verifier emits one verdict object per flagged entry. Per the role prompt's
 # §4 contract, that may be JSON **or** a labelled key/value block ("YAML-ish") —
-# and real codex runs strongly prefer the latter, one ```yaml``` block per entry.
+# and real model runs strongly prefer the latter, one ```yaml``` block per entry.
 # So we accept both: JSON first (balanced ``{...}`` spans), then a dependency-free
 # labelled-block parser (no PyYAML — it is not a dependency).
 _JSON_OBJ_RE = re.compile(r"\{[^{}]*\}", re.DOTALL)
@@ -954,7 +954,7 @@ def _coerce_scalar(v: str) -> Any:
 
 
 def _parse_labelled_blocks(text: str) -> List[Dict[str, Any]]:
-    """Parse the verifier's YAML-ish output (the shape a real codex emits): one
+    """Parse the verifier's YAML-ish output (the shape the live verifier emits): one
     block per entry, each a ``field: value`` list with column-0 top-level fields
     (``key``/``verdict``/``source_url``/``note``/``replacement_suggestion``) and an
     optional indented ``confirmed_metadata:`` sub-mapping (or ``null``). Code fences
@@ -1637,12 +1637,12 @@ def paper_verify_math(project: Optional[str] = None,
     a correct set of facts becomes an incorrect paper. So the paper must not be
     delivered until it passes verification **as written**.
 
-    How it runs: one fresh paper-math verifier codex (a dedicated role, separate
+    How it runs: one fresh paper-math verifier Pi call (a dedicated role, separate
     from the fact-submission verifier and the reference verifier) reads the whole
     ``main.tex`` development in order plus the confirmed REFERENCE_LEDGER, trusts
     the confirmed citations, and judges the paper's own reasoning +
     self-containedness. No fact graph, no slicing, no resident service — a
-    one-shot codex run per call.
+    one-shot Pi run per call.
 
     Size: if the assembled prompt exceeds ``pmv.whole_doc_budget()``
     (``DANUS_PAPER_VERIFY_WHOLE_DOC_CAP``, default ~700K chars) the tool does NOT
@@ -1656,7 +1656,7 @@ def paper_verify_math(project: Optional[str] = None,
     writes verdict rows. Deliver is gated by ``pmv.deliver_ok`` reading the ledger
     (``correct`` / ``trusted`` / ``overridden`` pass).
 
-    **Honesty:** a failed verify RUN (codex error / unparseable verdict) is
+    **Honesty:** a failed verify run (provider error / unparseable verdict) is
     ``status='verify_error'`` — NOT a paper that passed. ``status='passed'``
     requires an actual ``correct`` verdict.
 
@@ -1685,7 +1685,7 @@ def paper_verify_math(project: Optional[str] = None,
     prev = pmv.read_ledger(ledger_path)
     cap = pmv.whole_doc_budget()
 
-    # WHOLE-DOCUMENT verification by the paper-math verifier (a dedicated codex
+    # WHOLE-DOCUMENT verification by the paper-math verifier (a dedicated Pi
     # role, separate from the fact-submission verifier and the reference verifier):
     # it reads the whole paper in order, TRUSTS the ledger's confirmed precise
     # external citations, and scrutinizes the paper's own reasoning +
@@ -1721,7 +1721,7 @@ def paper_verify_math(project: Optional[str] = None,
     hints = ""
     res = _drive(prompt)
     if res["status"] != "ok":
-        verify_error = res.get("error") or "paper-math verifier codex returned non-ok"
+        verify_error = res.get("error") or "paper-math verifier Pi call returned non-ok"
         hints = verify_error
     else:
         verdict, hints = _parse_paper_verdict(res["stdout"])

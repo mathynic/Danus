@@ -9,7 +9,7 @@ a correct set of facts can become an incorrect paper. So the paper must be
 re-verified as written, not trusted because its facts were.
 
 How the gate works (``server.paper_verify_math``): the WHOLE document body is sent
-as ONE input to a dedicated paper-math verifier codex (a fresh one-shot run — no
+as ONE input to a dedicated paper-math verifier Pi call (a fresh one-shot run — no
 resident service, no fact graph, no slicing). The verifier reads the development
 in order and judges self-containedness + correctness; a paper that leans on an
 unproved lemma or undefined notation fails, correctly — the paper, not the

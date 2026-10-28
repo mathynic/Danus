@@ -6,13 +6,13 @@ the binding operating protocol, distinct from the on-demand skills under
 
 | File | Tier | Reads / writes |
 | --- | --- | --- |
-| `main_agent.md` | main agent (codex) | reads global memory + fact graph; writes `master_guidance` / `elaboration` (`gm_add`); `fact_revoke`; high-autonomy orchestration. NO `fact_submit`. |
-| `worker.md` | codex worker | local memory (private) · global memory (`gm_add` / `gm_search`) · fact graph (`fact_submit`); the adaptive proving loop. Loaded per round via the worker home's `AGENTS.md` symlink. |
-| `verifier.md` | codex verifier (verify service) | judges `{statement, proof}` → strict verdict; called by `fact_submit`; read-only (only `search_arxiv_theorems`); writes its verdict JSON directly to results/{run_id}/verification.json. |
+| `main_agent.md` | Pi main agent | reads global memory + fact graph; writes `master_guidance` / `elaboration` (`gm_add`); `fact_revoke`; high-autonomy orchestration. NO `fact_submit`. |
+| `worker.md` | Pi worker round | local memory (private) · global memory (`gm_add` / `gm_search`) · fact graph (`fact_submit`); the adaptive proving loop. Loaded for every fresh round through the worker home's `AGENTS.md` link. |
+| `verifier.md` | cold-start Pi verifier | judges `{statement, proof}` → strict verdict; called by `fact_submit`; read-only (only literature/web search); writes its verdict JSON directly to `results/{run_id}/verification.json`. |
 
-codex, the primary main agent, reads its condensed contract from
-the repo-root `AGENTS.md`; `main_agent.md` is the full contract and single source
-of truth (the two must not contradict).
+The interactive Pi main agent reads its condensed contract from repo-root
+`AGENTS.md`; `main_agent.md` is the full contract and single source of truth (the
+two must not contradict).
 
 ## The shared spine
 

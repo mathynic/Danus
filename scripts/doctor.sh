@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Health check: config, runtime, python deps, codex, verify service. Read-only.
+# Health check: config, runtime, Pi, search selection, and services. Read-only.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../scripts/env.sh"
@@ -9,7 +9,7 @@ wn(){ printf '  \033[33mwarn\033[0m %s\n' "$1"; }
 echo "== Danus doctor =="
 echo "DANUS_ROOT=$DANUS_ROOT"
 [ -f "$DANUS_ROOT/config/danus.env" ] && ok "config/danus.env present" || wn "config/danus.env missing (copy from .example)"
-[ -f "$DANUS_ROOT/config/codex.env" ] && ok "config/codex.env present" || wn "config/codex.env missing (copy from .example, fill BYO key)"
+[ -f "$DANUS_ROOT/config/pi.env" ] && ok "config/pi.env present" || wn "config/pi.env missing (copy from .example, review role assignments)"
 [ -n "${DANUS_PY:-}" ] && [ -x "$DANUS_PY" ] && ok "python: $DANUS_PY" || no "no python (run bootstrap.sh)"
 "$DANUS_PY" -c 'from danus._mcp import FastMCP' 2>/dev/null && ok "python dep: mcp" || no "python dep: mcp missing or incompatible"
 (cd / && "$DANUS_PY" -c 'import danus' 2>/dev/null) && ok "python pkg: danus (importable from any cwd)" || no "danus package not installed in the venv — worker MCP gateway and bin/ wrappers fail off the repo root (run bootstrap.sh)"
@@ -17,12 +17,25 @@ echo "DANUS_ROOT=$DANUS_ROOT"
 "$DANUS_PY" -c 'import openai' 2>/dev/null && ok "python dep: openai (gpt_pro consult)" || wn "openai missing (gpt_pro consult disabled)"
 "$DANUS_PY" -c 'import anthropic' 2>/dev/null && ok "python dep: anthropic (claude_api consult)" || wn "anthropic missing (claude_api consult disabled)"
 if [ -n "${DANUS_NODE:-}" ] && [ -x "${DANUS_NODE:-/nonexist}" ]; then ok "node: $DANUS_NODE"; else wn "node not provisioned"; fi
-if "$DANUS_ROOT/bin/codex" --version >/dev/null 2>&1; then ok "codex: $("$DANUS_ROOT/bin/codex" --version 2>/dev/null)"; else no "codex wrapper not working (run bootstrap.sh)"; fi
-if [ "${CODEX_BACKEND:-api}" = "api" ]; then
-  if [ -f "$CODEX_HOME/config.toml" ] && grep -q danus_api "$CODEX_HOME/config.toml" 2>/dev/null; then ok "codex backend: api provider configured"; else no "codex api provider missing (scripts/setup-codex.sh api)"; fi
-  bash "$DANUS_ROOT/scripts/check-codex.sh" >/dev/null 2>&1 && ok "codex API live ping ok" || wn "codex API ping FAILED (bash scripts/check-codex.sh — endpoint down/rate-limited?)"
+PI_VERSION="$("$DANUS_ROOT/bin/pi" --version 2>/dev/null || true)"
+[ "$PI_VERSION" = "${DANUS_PI_VERSION:-}" ] && ok "pi: $PI_VERSION" || no "Pi wrapper/version mismatch (expected ${DANUS_PI_VERSION:-unset}, found ${PI_VERSION:-unavailable}; run bootstrap.sh)"
+bash "$DANUS_ROOT/scripts/check-pi.sh" >/dev/null 2>&1 && ok "Pi providers/models ready" || no "Pi provider/model check failed (bash scripts/check-pi.sh)"
+case "${DANUS_WEB_SEARCH_BACKEND:-}" in
+  codex_cli|mwmbl|searxng|brave) ok "web search configured: $DANUS_WEB_SEARCH_BACKEND" ;;
+  off|"") no "web search is required (set DANUS_WEB_SEARCH_BACKEND; run scripts/check-web-search.sh)" ;;
+  *) no "unknown web-search backend: $DANUS_WEB_SEARCH_BACKEND" ;;
+esac
+if "$DANUS_ROOT/bin/codex" --version >/dev/null 2>&1; then
+  ok "codex researcher/rollback CLI: $("$DANUS_ROOT/bin/codex" --version 2>/dev/null)"
+elif [ "${DANUS_WEB_SEARCH_BACKEND:-}" = "codex_cli" ]; then
+  no "codex_cli search selected but Codex CLI wrapper is unavailable (run bootstrap.sh)"
 else
-  env CODEX_HOME="$CODEX_HOME" "$DANUS_ROOT/bin/codex" login status >/dev/null 2>&1 && ok "codex login ok ($CODEX_HOME)" || wn "codex not logged in (scripts/setup-codex.sh login)"
+  wn "Codex CLI unavailable (only needed for codex_cli search or legacy rollback)"
+fi
+if [ -f "$DANUS_ROOT/config/codex.env" ]; then
+  bash "$DANUS_ROOT/scripts/check-codex.sh" >/dev/null 2>&1 \
+    && ok "legacy Codex backend reachable" \
+    || wn "legacy Codex backend check failed (optional unless using rollback path)"
 fi
 case "$(danus_verify_health)" in
   ours)    ok "verify service up :$VERIFY_PORT (ours)" ;;

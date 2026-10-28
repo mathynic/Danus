@@ -11,11 +11,11 @@ which is also the harness working dir / LocalMemory root)::
       global_memory/  fact_graph/      # created lazily by core on first write
       project.json                     # roster + metadata
       .run_deadline                    # optional epoch ceiling
-      workers/<worker>/                # worker home (codex cwd, LocalMemory root)
+      workers/<worker>/                # worker home (Pi cwd, LocalMemory root)
         AGENTS.md -> agents/contracts/worker.md   # the static worker contract
         .agents/skills -> agents/skills/worker    # the worker skills
         TASK.md                                   # per-round assignment (danus assign)
-        local_memory/                             # worker-private (codex writes)
+        local_memory/                             # worker-private (Pi writes)
         .role .pid .pid.lock .stop .status.json  logs/
 
 Key defaults:

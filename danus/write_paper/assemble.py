@@ -920,7 +920,7 @@ def build_auditor_prompt(project_dir: Path, *, paper_id: Optional[str] = None) -
     """Auditor input set (isolation contract): AGENTS.md + REFERENCE_AUDITOR_PROMPT;
     main.tex + REFERENCE_LEDGER. It must NOT receive the fact graph, STYLE_GUIDE,
     or PAPER_STRUCTURE. It flags only; live online verification of the flags is
-    ``reference_verify``'s job (the reference verifier); the auditor codex has no tools/network."""
+    ``reference_verify``'s job (the reference verifier); the auditor Pi call has no tools/network."""
     project_dir = Path(project_dir)
     parts = [
         "You are the REFERENCE AUDITOR. You have no live tools and no network; you "
@@ -942,9 +942,9 @@ def build_verifier_prompt(project_dir: Path, *, findings: Optional[str] = None,
     all ``\\cite``/``\\note`` sites) + REFERENCE_LEDGER + the auditor's findings.
 
     It MUST NOT receive the fact graph, STYLE_GUIDE, or PAPER_STRUCTURE. This is the
-    ONLINE half of the chain: unlike the auditor codex (offline, flags only), the
-    verifier codex is driven over the NETWORKED path (``driver.run_codex(
-    networked=True)`` — gateway ``search_arxiv_theorems`` + web_search) and verifies
+    ONLINE half of the chain: unlike the auditor Pi call (offline, flags only), the
+    verifier is driven over the networked authoring profile (gateway
+    ``search_arxiv_theorems`` + ``web_search``) and verifies
     each flagged entry against an authoritative source. The orchestrator updates the
     ledger in place from its verdicts, never ``main.tex`` (the reviser's job)."""
     project_dir = Path(project_dir)

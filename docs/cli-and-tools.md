@@ -4,9 +4,10 @@ Danus has two control surfaces:
 
 1. **The `danus` CLI** — lifecycle verbs you (or the main agent on your behalf) run
    to manage projects and workers.
-2. **The MCP tools** — what the main agent calls in-session. Three MCP servers are
-   wired in `.codex/config.toml`: the role-gated **`danus`** gateway, **`write-paper`**, and
-   **`human-summary`**.
+2. **The MCP tools** — what the main agent calls in-session. The Pi
+   `danus-tools` extension bridges three stdio MCP servers: the role-gated
+   **`danus`** gateway, **`write-paper`**, and **`human-summary`**. The historical
+   `.codex/config.toml` wiring remains for rollback.
 
 You mostly talk to the main agent in natural language; it runs the CLI verbs and
 calls the tools. This page is the reference for what exists.
@@ -34,7 +35,7 @@ Notes:
   verified fact is *the answer* is your call (the main agent surfaces it).
 - `start` launches each worker detached in its own process group, so it survives
   your session; `stop --force` can therefore kill a live worker and its in-flight
-  codex child.
+  Pi child.
 
 ---
 
@@ -43,7 +44,8 @@ Notes:
 The gateway is **role-gated**: what a caller can see depends on `DANUS_ROLE`. The
 main agent runs as `role=main`.
 
-**The six tools** (a trailing `?` marks an optional argument):
+**The seven-tool union** (a trailing `?` marks an optional argument; each role
+sees only its allowed subset):
 
 | tool | args | what it does |
 |---|---|---|
@@ -51,6 +53,7 @@ main agent runs as `role=main`.
 | `gm_search` | `query, kinds?, limit_per_kind?, project?` | search global-memory findings |
 | `fact_submit` | `statement, proof, predecessors?, glossary_introduces?, intuition?, source_id?, external_refs?` | **the write-gate** — verify, then write the fact iff `correct`, always trace the verdict |
 | `fact_search` | `query, limit?, project?` | search the verified fact graph |
+| `fact_open` | `fact_id, project?` | open one verified fact by id |
 | `fact_revoke` | `fact_id, reason, project?` | cascade-revoke a fact + its dependents |
 | `search_arxiv_theorems` | `query, num_results?` | semantic search over arXiv theorem statements |
 
@@ -58,8 +61,8 @@ main agent runs as `role=main`.
 
 | role | tools |
 |---|---|
-| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `search_arxiv_theorems` |
-| **main** | `gm_add`, `gm_search`, `fact_search`, `fact_revoke`, `search_arxiv_theorems` (**no `fact_submit`**) |
+| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems` |
+| **main** | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems` (**no `fact_submit`**) |
 | **verifier** (the fact-checking verifier behind `fact_submit`) | `search_arxiv_theorems` only (read-only) |
 
 The main agent thus **cannot write a fact** and **cannot** even see `fact_submit`;
@@ -69,7 +72,7 @@ the verifier can write nothing. See `security-and-trust.md`.
 
 ## MCP server 2 — `write-paper`: fact graph → publishable paper
 
-Six tools (`danus/write_paper/server.py`), each wrapping an isolated codex role.
+Six tools (`danus/write_paper/server.py`), each wrapping an isolated Pi role.
 The main agent calls them with small structured args; the heavy bytes (style guide,
 fact-graph math) are assembled inside the tool and never enter the main agent's
 context. Each tool returns a small honest envelope (status + paths + flags + a
@@ -77,7 +80,7 @@ context. Each tool returns a small honest envelope (status + paths + flags + a
 
 | tool | role | what it does |
 |---|---|---|
-| `paper_subgraph` | (curation, no codex) | return a compact, deterministic statements-only skeleton of the target-fact closure for the main agent to read and pick from — no codex, no writes; feed the chosen `fact_ids` to `paper_write` |
+| `paper_subgraph` | (curation, no model call) | return a compact, deterministic statements-only skeleton of the target-fact closure for the main agent to read and pick from — no model call, no writes; feed the chosen `fact_ids` to `paper_write` |
 | `paper_write` | writer | draft the first complete `main.tex` from the target closure + house style |
 | `reference_audit` | reference auditor | **offline** — flag bibliography entries it cannot vouch for (no tools/network) |
 | `reference_verify` | reference verifier | **online** — verify flagged citations (arXiv + web) and update the reference ledger in place |
@@ -104,7 +107,7 @@ language in `OPERATOR.md`).
 
 ## Main-agent skills (invoked in-session, not MCP tools)
 
-The main agent also has codex **skills** under `.agents/skills/`:
+The Pi main agent also has **skills** under `.agents/skills/`:
 `initialize` (first-run setup), `elaboration` (the strategy synthesis),
 `consult` (the strategy consult), `human-summary`, and `write-paper`. These
 orchestrate the tools and CLI above; see `operating-guide.md` for how they fit the

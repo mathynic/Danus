@@ -4,7 +4,7 @@ Day-to-day operation of a Danus deployment: the persistent services, health chec
 recovery after a restart, and unattended-operation helpers.
 
 > In normal operation you do not run these commands yourself — you talk to the
-> **main agent** (codex), and it runs them for you. This page documents what
+> **main agent** (Pi), and it runs them for you. This page documents what
 > happens underneath, and doubles as your fallback for the moments the main agent
 > is not there to act (a fresh host restart, a session that will not start,
 > debugging the stack by hand).
@@ -45,19 +45,20 @@ of `up` invocations, so a restart can replay them (see recovery).
 
 ```bash
 bash scripts/doctor.sh          # green / FAIL / warn across the whole stack
-bash scripts/check-codex.sh     # one live codex ping + scan recent logs for API errors
+bash scripts/check-pi.sh        # pinned Pi + provider/model readiness
+bash scripts/check-web-search.sh "diagnostic query"  # one bounded live search
 ```
 
-- `doctor.sh` is read-only: config files, python + verify deps, node, the codex
-  wrapper + backend, a live verify `/health`, and soft checks for `pdflatex` /
-  Chrome. Run it whenever something looks off. A real healthy run (chatgpt backend,
-  no TeX installed):
+- `doctor.sh` is read-only: config files, Python + verify dependencies, Node, the
+  installed harnesses, configured Pi readiness, web-search selection, a live
+  verify `/health`, and soft checks for `pdflatex` / Chrome. Run it whenever
+  something looks off. A representative Pi-first run (no TeX installed):
 
   ```
   == Danus doctor ==
   DANUS_ROOT=/home/you/Danus
     ok   config/danus.env present
-    ok   config/codex.env present
+    ok   config/pi.env present
     ok   python: .../runtime/venv/bin/python
     ok   python dep: mcp
     ok   python pkg: danus (importable from any cwd)
@@ -65,8 +66,10 @@ bash scripts/check-codex.sh     # one live codex ping + scan recent logs for API
     ok   python dep: openai (gpt_pro consult)
     ok   python dep: anthropic (claude_api consult)
     ok   node: .../runtime/node22/bin/node
-    ok   codex: codex-cli 0.142.5
-    ok   codex login ok (/home/you/codex-home)
+    ok   pi: 1.0.4
+    ok   Pi providers/models ready
+    ok   web search configured: codex_cli
+    ok   codex researcher/rollback CLI: codex-cli ...
     ok   verify service up :8091 (ours)
     warn no pdflatex on PATH (write-paper PDF render needs it; set TEX_ENGINE or install TeX)
     ok   chrome: /usr/bin/chromium-browser (human-summary PDF)
@@ -74,10 +77,11 @@ bash scripts/check-codex.sh     # one live codex ping + scan recent logs for API
   done.
   ```
 
-  (`warn` lines are soft/optional deps, not failures; on the api backend the codex
-  lines read `codex backend: api provider configured` + `codex API live ping ok`.)
-- `check-codex.sh` exits `0` if the backend answered; history in
-  `runtime/logs/codex-health.jsonl`. Use it when workers/verify show API errors.
+  (`warn` lines are soft/optional dependencies, not worker/verifier readiness
+  failures.)
+- `check-pi.sh` validates Pi/provider/model readiness. `check-web-search.sh`
+  performs a live search and consumes the configured backend's normal allowance.
+  `check-codex.sh` remains only for the legacy Codex execution/rollback path.
 
 The verifier health response also reports the effective `model`, `thinking` level,
 and serving `pid`. `danus validate --check-services` compares that model with
@@ -98,9 +102,10 @@ curl -s http://127.0.0.1:8091/health
 bash scripts/recover.sh
 ```
 
-One command: re-runs `bootstrap.sh` (rebuilds the possibly-dangling venv + codex
-provider), clears stale pidfiles, **replays the `runtime/run/autostart` manifest**
-(brings the services back up), and prints codex + services health. Idempotent.
+One command: re-runs `bootstrap.sh` (rebuilds the possibly-dangling venv and
+ensures the pinned Pi/runtime dependencies exist), clears stale pidfiles,
+**replays the `runtime/run/autostart` manifest** (brings the services back up),
+and prints harness + services health. Idempotent.
 
 > Note: after a restart, worker loops are **not** auto-resumed by `recover.sh` — it
 > restores the services. Restart workers with `danus start <project>` (they resume
@@ -119,7 +124,7 @@ danus stop   <project> --force  # kill the process group now
 
 - Workers run detached in their own process groups, so they outlive your session and
   a graceful stop lets an in-flight round finish (no lost verified work). `--force`
-  kills a live codex child.
+  kills a live Pi child.
 - `status` shows a `stuck?` soft signal when a running round exceeds ~1.5× the hard
   timeout — investigate (often a flaky backend); decide stop/restart.
 - `DANUS_MAX_ROUNDS=0` remains the normal unlimited default. Use `start --max-rounds`
@@ -130,7 +135,7 @@ danus stop   <project> --force  # kill the process group now
 
 Under `examples/ops/` (parameterized; nothing in the engine depends on them):
 
-- `main-agent-tmux.sh` — run codex (the main agent) detached in a tmux
+- `main-agent-tmux.sh` — run Pi (the main agent) detached in a tmux
   session, so strategic beats continue while you are away. **The only unattended
   mode.**
 - `watchdog.sh <project>` — probe verify `/health` + parse `danus status`; alarm via
@@ -141,11 +146,11 @@ Under `examples/ops/` (parameterized; nothing in the engine depends on them):
 | symptom | check |
 |---|---|
 | no facts appearing | is `verify` up? `services.sh status`; `doctor.sh` |
-| workers erroring in rounds | `check-codex.sh`; `runtime/logs/codex-health.jsonl`; the worker's `logs/round_*.log` |
+| workers erroring in rounds | `check-pi.sh`; `check-web-search.sh "diagnostic query"`; verify `/health`; the worker's `logs/round_*.log` |
 | a `paper_*` tool came back non-`ok` | read the returned `log_path` (`<project>/paper/.runs/<utc>-<tool>/log.md`) |
 | dashboard blank | port-forward `:8099`; is the dashboard service up for that project? |
 | after reboot, nothing runs | `recover.sh`, then `danus start <project>` |
 
 See `configuration.md` for the variables that tune all of the above, and
-`security-and-trust.md` for the trust assumptions behind the sandbox-bypassed codex
-sessions.
+`security-and-trust.md` for the trust assumptions behind approved autonomous Pi
+tool execution.
