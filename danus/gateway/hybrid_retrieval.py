@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from danus.core import FactGraph, bm25, parse_frontmatter, statement_of
+from danus.core._util import append_text_locked
 
 CONFIG_NAME = ".danus-recall.json"
 CONFIG_VERSION = "progressive-hybrid-v2"
@@ -129,9 +130,7 @@ def log_retrieval_event(project_root: Path, event: str, **fields: Any) -> Option
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(), "event": event, **fields}
     path = Path(project_root) / "recall_events.jsonl"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        append_text_locked(path, json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError as exc:
         # Retrieval must remain available when the optional telemetry store is
         # read-only or unavailable. The caller may include this diagnostic in its

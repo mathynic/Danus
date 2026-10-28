@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
+from danus.core._util import append_text_locked
+
 LEDGER_RELPATH = ("spend", "consult.jsonl")
 
 
@@ -38,8 +40,7 @@ def log_spend(project: str, envelope: Dict[str, Any]) -> str:
         "billing": envelope.get("billing"),
         "seconds": envelope.get("seconds"),
     }
-    with ledger.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    append_text_locked(ledger, json.dumps(rec, ensure_ascii=False) + "\n")
     return f"{_sum_ledger(ledger):.4f}"
 
 

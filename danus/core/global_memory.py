@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import bm25
-from ._util import append_jsonl, read_jsonl, utc_now
+from ._util import append_jsonl, read_jsonl, read_jsonl_report, utc_now
 from .schema import GLOBAL_KINDS, STATUSES
 
 _STATUS_LOG = "_status.jsonl"  # append-only status transitions
@@ -116,8 +116,11 @@ class GlobalMemory:
         """BM25 over the chosen kinds (default: all)."""
         latest = self._latest_status()
         out: Dict[str, Any] = {}
+        skipped: Dict[str, int] = {}
         for kind in (kinds or list(GLOBAL_KINDS)):
-            entries = read_jsonl(self._path(kind))
+            entries, n_skipped = read_jsonl_report(self._path(kind))
+            if n_skipped:
+                skipped[kind] = n_skipped
             docs = [bm25.tokenize(json.dumps(e, ensure_ascii=False)) for e in entries]
             scores = bm25.bm25_scores(query, docs)
             ranked = []
@@ -131,4 +134,7 @@ class GlobalMemory:
                 if len(ranked) >= limit_per_kind:
                     break
             out[kind] = {"count": len(ranked), "results": ranked}
-        return {"query": query, "results_by_kind": out}
+        result: Dict[str, Any] = {"query": query, "results_by_kind": out}
+        if skipped:  # torn/undecodable lines were ignored; surface it, never block
+            result["skipped_malformed"] = skipped
+        return result
