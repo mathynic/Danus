@@ -36,7 +36,7 @@ Idempotent. Installs into gitignored `runtime/`:
   imports everything and rebuilds if the base interpreter went dangling),
 - the Codex CLI → `runtime/codex-npm` (`npm @openai/codex`, used by the default
   web-search bridge and retained rollback path),
-- pinned Pi `1.0.4` → `runtime/pi-npm`,
+- pinned Pi `1.2.0` → `runtime/pi-npm`,
 - pinned Pi extension runtime dependencies,
 - human-summary node deps (`markdown-it`/`katex`, soft — only for PDF rendering),
 - `runtime/runtime.env` (machine paths that `scripts/env.sh` reads).
@@ -145,7 +145,7 @@ DANUS_ROOT=/home/you/Danus
   ok   python dep: openai (gpt_pro consult)
   ok   python dep: anthropic (claude_api consult)
   ok   node: .../runtime/node22/bin/node
-  ok   pi: 1.0.4
+  ok   pi: 1.2.0
   ok   Pi providers/models ready
   ok   web search configured: codex_cli
   ok   codex researcher/rollback CLI: codex-cli ...

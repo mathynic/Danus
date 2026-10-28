@@ -23,7 +23,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DANUS_ROOT="$(cd "$HERE/.." && pwd)"
 RT="$DANUS_ROOT/runtime"
 NODE_VERSION="${NODE_VERSION:-v22.23.2}"
-PI_VERSION="${DANUS_PI_VERSION:-1.0.4}"
+PI_VERSION="${DANUS_PI_VERSION:-1.2.0}"
 ARCH="$(uname -m)"; case "$ARCH" in x86_64) NARCH=x64;; aarch64|arm64) NARCH=arm64;; *) NARCH=x64;; esac
 mkdir -p "$RT/logs"
 log(){ printf '[bootstrap] %s\n' "$*"; }

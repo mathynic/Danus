@@ -66,7 +66,7 @@ bash scripts/check-web-search.sh "diagnostic query"  # one bounded live search
     ok   python dep: openai (gpt_pro consult)
     ok   python dep: anthropic (claude_api consult)
     ok   node: .../runtime/node22/bin/node
-    ok   pi: 1.0.4
+    ok   pi: 1.2.0
     ok   Pi providers/models ready
     ok   web search configured: codex_cli
     ok   codex researcher/rollback CLI: codex-cli ...

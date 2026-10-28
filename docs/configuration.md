@@ -27,7 +27,7 @@ fallback.
 
 | variable | default | applies to |
 |---|---|---|
-| `DANUS_PI_VERSION` | `1.0.4` | pinned Pi runtime installed by bootstrap |
+| `DANUS_PI_VERSION` | `1.2.0` | pinned Pi runtime installed by bootstrap |
 | `PI_CODING_AGENT_DIR` | `runtime/pi-agent` | isolated Pi auth/model state (gitignored) |
 | `DANUS_PI_MAIN_MODEL` / `_THINKING` | explicit | interactive main planner/orchestrator |
 | `DANUS_PI_HIGH_MODEL` / `_THINKING` | explicit | high-effort workers |
@@ -45,6 +45,12 @@ Because it is sourced as Bash, role settings may use `${NAME}` expansion. Run
 `bash scripts/check-pi.sh` after changing provider or role settings. OAuth data
 stays in `PI_CODING_AGENT_DIR`; BYO provider keys remain in ignored config or the
 process environment.
+
+Pi `1.2.0` is the minimum Danus compatibility baseline for the tested OpenCode
+Gemini 4 Argon path. The canonical Pi model ID for that tested path is
+`opencode/gemini-4-argon`; the template exposes it as `DANUS_PI_MODEL_ARGON` but
+does not assign it to a role. Keep provider credentials and role assignments in
+ignored `config/pi.env`; Danus does not guess or silently substitute either one.
 
 ## Required web search
 
