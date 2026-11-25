@@ -150,8 +150,9 @@ def _verify(
     statement: str,
     proof: str,
     external_refs: Optional[List[Dict[str, Any]]] = None,
+    project: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """POST {statement, proof[, external_refs]} to the verify service; return its JSON."""
+    """POST {statement, proof[, external_refs, project]} to the verify service; return its JSON."""
     verify_url = os.environ.get("DANUS_VERIFY_URL", "")
     if not verify_url:
         raise RuntimeError("DANUS_VERIFY_URL is not set (verify service not wired yet)")
@@ -162,6 +163,8 @@ def _verify(
     body_obj: Dict[str, Any] = {"statement": statement, "proof": proof}
     if external_refs:
         body_obj["external_refs"] = external_refs
+    if project:
+        body_obj["project"] = project
     data = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         verify_url, data=data, headers={"Content-Type": "application/json"}
@@ -387,19 +390,18 @@ def fact_submit(
     # 1) Verify. A service/transport error has no mathematical verdict and must
     #    not be presented as a proof rejection or prompt the worker to rewrite.
     cleaned_refs = clean_external_refs(external_refs)
+    project_name = project_root.name if _PROJECT_NAME_RE.match(project_root.name) else None
     try:
-        if cleaned_refs:
-            import inspect
+        import inspect
 
-            params = inspect.signature(_verify).parameters
-            if "external_refs" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            ):
-                result = _verify(statement, proof, external_refs=cleaned_refs)
-            else:
-                result = _verify(statement, proof)
-        else:
-            result = _verify(statement, proof)
+        params = inspect.signature(_verify).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        verify_kwargs: Dict[str, Any] = {}
+        if cleaned_refs and ("external_refs" in params or has_varkw):
+            verify_kwargs["external_refs"] = cleaned_refs
+        if project_name and ("project" in params or has_varkw):
+            verify_kwargs["project"] = project_name
+        result = _verify(statement, proof, **verify_kwargs)
     except Exception as e:
         return _verification_error_result(e, undefined)
     # A successful call that returned a non-dict body (e.g. a bare list) would make

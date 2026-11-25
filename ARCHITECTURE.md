@@ -122,7 +122,7 @@ Danus/
 |---|---|---|
 | MCP tool set + role gating | 8-tool union; `roles.py` `ROLE_TOOLS` (main has NO `fact_submit`; verifier read-only: `search_arxiv_theorems`, `read_paper_source`) | `danus.gateway` ↔ worker/main/verifier agents |
 | MCP launch | Pi `danus-tools` extension starts `python -m danus.gateway` with `DANUS_ROLE` and role-specific environment | interactive main · worker round · `danus.verify` launcher → `danus.gateway` |
-| verify HTTP | `POST /verify {statement,proof[,external_refs]}` → `{verification_report,verdict,repair_hints}`; verdict ⟺ no critical_errors & no gaps | `danus.gateway.fact_submit` ↔ `danus.verify` |
+| verify HTTP | `POST /verify {statement,proof[,external_refs,project]}` → `{verification_report,verdict,repair_hints}`; verdict ⟺ no critical_errors & no gaps | `danus.gateway.fact_submit` ↔ `danus.verify` |
 | fact id inputs | `problem_id + sorted(predecessors) + sorted(glossary) + normalized(statement,proof)`; **external_refs EXCLUDED** | `danus.core` ↔ everyone (write-paper reads `external_refs`) |
 | global-memory kinds | the 11 `GLOBAL_KINDS` (incl. `master_guidance`/`elaboration`/`verification`) | `danus.core` ↔ agents · strategy · consult |
 | consult JSON envelope | `{transport,reply,usage,cost_usd,…}`; always one envelope — a consult that could not run is `status="failed"` + `error`, never a traceback | `danus.strategy` CLI ↔ consult skill |

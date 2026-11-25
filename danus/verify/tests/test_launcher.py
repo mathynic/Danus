@@ -140,12 +140,174 @@ def test_build_verifier_command_shape():
     assert "do not write an output file" in command[-1].lower()
 
 
-def test_build_prompt_includes_external_refs_when_provided():
+def test_build_prompt_includes_external_refs_and_project_when_provided():
     refs = [{"key": "Ben01", "arxiv": "2208.03830", "cited_for": "Theorem 1.1"}]
-    prompt = launcher.build_prompt("RID", _STMT, _PROOF, external_refs=refs)
+    prompt = launcher.build_prompt("RID", _STMT, _PROOF, external_refs=refs, project="sigma-3-cube")
     assert "External_refs" in prompt
     assert "2208.03830" in prompt and "Theorem 1.1" in prompt
-    assert "External_refs" not in launcher.build_prompt("RID", _STMT, _PROOF)
+    assert "Project: sigma-3-cube" in prompt
+    assert "runtime/projects/sigma-3-cube/fact_graph/facts/<fact_id>.md" in prompt
+    bare = launcher.build_prompt("RID", _STMT, _PROOF)
+    assert "External_refs" not in bare and "Project:" not in bare
+
+
+def test_parser_recovers_nested_verdict_and_rejects_top_vs_nested_conflict():
+    nested_wrong = {
+        "verification_report": {
+            "summary": "Algebraic expansion is false.",
+            "critical_errors": [{"location": "Step 1", "issue": "Missing -y^3 term."}],
+            "gaps": [],
+            "verdict": "wrong",
+        },
+        "repair_hints": "Fix the expansion.",
+    }
+    parsed = launcher.parse_pi_verification(_event_json(nested_wrong))
+    assert parsed["verdict"] == "wrong"
+    assert parsed["repair_hints"] == "Fix the expansion."
+
+    nested_hints = {
+        "verification_report": {
+            "summary": "Gap in Step 2.",
+            "critical_errors": [],
+            "gaps": [{"location": "Step 2", "issue": "Missing bound."}],
+            "verdict": "wrong",
+            "repair_hints": "Add the bound.",
+        },
+    }
+    parsed_hints = launcher.parse_pi_verification(_event_json(nested_hints))
+    assert parsed_hints["verdict"] == "wrong" and parsed_hints["repair_hints"] == "Add the bound."
+
+    nested_op_err = {
+        "verification_report": {
+            "summary": "PDF unreadable.",
+            "critical_errors": [],
+            "gaps": [],
+            "verdict": "error",
+        },
+    }
+    with pytest.raises(launcher.PiVerifierStopped, match="operational failure"):
+        launcher.parse_pi_verification(_event_json(nested_op_err))
+
+    conflicting = {
+        "verification_report": {
+            "summary": "ambiguous",
+            "critical_errors": [],
+            "gaps": [],
+            "verdict": "wrong",
+        },
+        "verdict": "correct",
+        "repair_hints": "",
+    }
+    with pytest.raises(ValueError, match="conflicting"):
+        launcher.parse_pi_verification(_event_json(conflicting))
+
+
+def test_parser_recovers_unescaped_latex_backslashes_raw_newlines_and_trailing_commas():
+    # Simulates a math LLM emitting raw LaTeX escapes (\sigma, \Phi, \neq, \underline),
+    # an already-escaped \\frac, a literal newline inside summary, and a trailing comma.
+    raw_text = (
+        '{\n'
+        '  "verification_report": {\n'
+        '    "summary": "Since \\sigma_3(p^a) \\neq m^3 and \\Phi_{3a}(p) = \\underline{v}^3\n'
+        'using \\\\frac{a}{b}, every step holds.",\n'
+        '    "critical_errors": [],\n'
+        '    "gaps": [],\n'
+        '  },\n'
+        '  "verdict": "correct",\n'
+        '  "repair_hints": "",\n'
+        '}'
+    )
+    event = {"type": "message_end", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": raw_text}],
+        "stopReason": "stop",
+    }}
+    parsed = launcher.parse_pi_verification(json.dumps(event))
+    assert parsed["verdict"] == "correct"
+    assert r"\sigma_3(p^a)" in parsed["verification_report"]["summary"]
+    assert r"\Phi_{3a}(p)" in parsed["verification_report"]["summary"]
+    assert r"\underline{v}^3" in parsed["verification_report"]["summary"]
+    assert r"\frac{a}{b}" in parsed["verification_report"]["summary"]
+
+
+def test_run_retries_once_on_malformed_json_and_preserves_attempt_logs():
+    # Attempt 1 emits unrecoverable non-JSON text (exit 0); attempt 2 emits valid correct JSON.
+    stub_body = (
+        "import json, pathlib, sys\n"
+        "state = pathlib.Path('attempt_count.txt')\n"
+        "n = int(state.read_text()) + 1 if state.exists() else 1\n"
+        "state.write_text(str(n))\n"
+        "if n == 1:\n"
+        "    ev = {'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':'oops no json'}],'stopReason':'stop'}}\n"
+        "else:\n"
+        "    assert 'Formatting reminder:' in sys.argv[-1]\n"
+        "    ev = {'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps("
+        + repr(_VALID_CORRECT)
+        + ")}],'stopReason':'stop'}}\n"
+        "print(json.dumps(ev))\n"
+    )
+    with _service(stub_body) as tmpd, _env(DANUS_VERIFY_RETRIES="1"):
+        result = _run("RID_RETRY")
+        assert result["verdict"] == "correct"
+        assert (tmpd / "runs" / "RID_RETRY" / "attempt_1.log.md").exists()
+        assert (tmpd / "runs" / "RID_RETRY" / "log.md").exists()
+        assert (tmpd / "home" / "attempt_count.txt").read_text() == "2"
+
+
+def test_run_retries_transient_abort_but_never_retries_wrong_or_operational_error():
+    # Transient abort on attempt 1 -> succeeds on attempt 2.
+    abort_then_ok = (
+        "import json, pathlib\n"
+        "state = pathlib.Path('abort_count.txt')\n"
+        "n = int(state.read_text()) + 1 if state.exists() else 1\n"
+        "state.write_text(str(n))\n"
+        "if n == 1:\n"
+        "    ev = {'type':'message_end','message':{'role':'assistant','content':[],'stopReason':'aborted'}}\n"
+        "else:\n"
+        "    ev = {'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps("
+        + repr(_VALID_CORRECT)
+        + ")}],'stopReason':'stop'}}\n"
+        "print(json.dumps(ev))\n"
+    )
+    with _service(abort_then_ok) as tmpd, _env(DANUS_VERIFY_RETRIES="1"):
+        assert _run("RID_ABORT")["verdict"] == "correct"
+        assert (tmpd / "home" / "abort_count.txt").read_text() == "2"
+
+    # Explicit mathematical wrong verdict is NEVER retried.
+    wrong_counter = (
+        "import json, pathlib\n"
+        "state = pathlib.Path('wrong_count.txt')\n"
+        "n = int(state.read_text()) + 1 if state.exists() else 1\n"
+        "state.write_text(str(n))\n"
+        "ev = {'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps("
+        + repr(_VALID_WRONG)
+        + ")}],'stopReason':'stop'}}\n"
+        "print(json.dumps(ev))\n"
+    )
+    with _service(wrong_counter) as tmpd, _env(DANUS_VERIFY_RETRIES="2"):
+        assert _run("RID_WRONG")["verdict"] == "wrong"
+        assert (tmpd / "home" / "wrong_count.txt").read_text() == "1"
+
+    # Explicit operational verdict="error" is NEVER retried.
+    op_err = {
+        "verification_report": {"summary": "PDF unreadable", "critical_errors": [], "gaps": []},
+        "verdict": "error",
+        "repair_hints": "",
+    }
+    op_counter = (
+        "import json, pathlib\n"
+        "state = pathlib.Path('op_count.txt')\n"
+        "n = int(state.read_text()) + 1 if state.exists() else 1\n"
+        "state.write_text(str(n))\n"
+        "ev = {'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps("
+        + repr(op_err)
+        + ")}],'stopReason':'stop'}}\n"
+        "print(json.dumps(ev))\n"
+    )
+    with _service(op_counter) as tmpd, _env(DANUS_VERIFY_RETRIES="2"):
+        with pytest.raises(HTTPException) as caught:
+            _run("RID_OP")
+        assert caught.value.status_code == 502
+        assert (tmpd / "home" / "op_count.txt").read_text() == "1"
 
 
 def test_assignment_is_explicit_and_does_not_inherit_worker():

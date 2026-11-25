@@ -80,6 +80,7 @@ automatic fallback.
 | `DANUS_PI_VERIFY_MODEL` / `DANUS_PI_VERIFY_THINKING` | **required** | explicit verifier assignment; never inherited from a worker assignment |
 | `DANUS_PI_VERIFY_FALLBACK` | empty | reserved; no automatic fallback |
 | `DANUS_VERIFY_TIMEOUT_SECONDS` | `0` library / **`900`** via `python -m danus.verify` | per-verification Pi timeout |
+| `DANUS_VERIFY_RETRIES` | `0` library / **`1`** via `python -m danus.verify` | bounded retries on malformed-JSON output or transient provider aborts (never retries completed mathematical verdicts) |
 | `VERIFY_MIN_STATEMENT_CHARS` / `VERIFY_MIN_PROOF_CHARS` / `VERIFY_MIN_PROOF_WORDS` | 10 / 30 / 5 | vacuousness thresholds |
 | `VERIFY_REJECT_PROBLEM_MD_CITATIONS` / `VERIFY_REJECT_UNPROVEN_CONDITIONALS` / `VERIFY_REJECT_VAGUE_GESTURES` | `1` | toggle P1 / P3 / P5 (`0` disables) |
 

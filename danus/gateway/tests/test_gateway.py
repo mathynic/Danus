@@ -481,12 +481,13 @@ def test_read_paper_source_delegates():
         server._read_paper = orig
 
 
-def test_fact_submit_forwards_external_refs_to_verify():
+def test_fact_submit_forwards_external_refs_and_project_to_verify():
     captured = {}
     orig = server._verify
 
-    def fake(statement, proof, external_refs=None):
+    def fake(statement, proof, external_refs=None, project=None):
         captured["external_refs"] = external_refs
+        captured["project"] = project
         return {
             "verdict": "correct",
             "repair_hints": "",
@@ -495,14 +496,18 @@ def test_fact_submit_forwards_external_refs_to_verify():
 
     server._verify = fake
     try:
-        with tempfile.TemporaryDirectory() as d, _env(
-            DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
-            DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
-        ):
-            refs = [{"key": "Ben01", "title": "Diophantine", "arxiv": "2208.03830", "cited_for": "Theorem 1.1"}]
-            res = server.fact_submit(statement="S(n)", proof="by Ben01", external_refs=refs)
-            assert res["accepted"] is True
-            assert captured["external_refs"] == refs
+        with tempfile.TemporaryDirectory() as root:
+            pdir = Path(root) / "sigma-3-cube"
+            pdir.mkdir()
+            with _env(
+                DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+                DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+            ):
+                refs = [{"key": "Ben01", "title": "Diophantine", "arxiv": "2208.03830", "cited_for": "Theorem 1.1"}]
+                res = server.fact_submit(statement="S(n)", proof="by Ben01", external_refs=refs)
+                assert res["accepted"] is True
+                assert captured["external_refs"] == refs
+                assert captured["project"] == "sigma-3-cube"
     finally:
         server._verify = orig
 

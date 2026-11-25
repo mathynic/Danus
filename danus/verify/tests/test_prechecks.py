@@ -211,6 +211,26 @@ def test_p5_every_trigger():
         assert prechecks.check_vague_gestures(text) is not None, text
 
 
+def test_p5_passes_when_explicit_citation_in_same_paragraph():
+    assert prechecks.check_vague_gestures(
+        "As it is well known that |ax^n - by^n| = 1 has at most one solution (see arXiv:2208.03830, Remark 1.4)."
+    ) is None
+    assert prechecks.check_vague_gestures(
+        "It follows by an elementary counting argument proved in fact deadbeefdeadbeef."
+    ) is None
+    assert prechecks.check_vague_gestures(
+        "As it is well known in the literature (DOI 10.1515/crll.2001.022), uniqueness holds."
+    ) is None
+
+
+def test_p5_citation_in_different_paragraph_still_rejects():
+    other = (
+        "As it is well known that the bound follows, we conclude the proof.\n\n"
+        "Separately, see arXiv:2208.03830 for background."
+    )
+    assert prechecks.check_vague_gestures(other) is not None
+
+
 def test_p5_toggle_off_returns_none():
     with _toggles(VERIFY_REJECT_VAGUE_GESTURES=False):
         assert prechecks.check_vague_gestures(_P5_TRIGGERS[0]) is None

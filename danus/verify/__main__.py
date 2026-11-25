@@ -10,9 +10,10 @@ if __name__ == "__main__":
     from .service import app
 
     # This launcher entrypoint supplies a bounded per-verification Pi time
-    # unless the operator overrides; the library default (launcher._timeout)
-    # stays 0/None (= no timeout) for in-process use.
+    # and a 1-shot retry on transient/malformed-JSON verifier failures unless
+    # the operator overrides; the library defaults stay 0 for in-process use.
     os.environ.setdefault("DANUS_VERIFY_TIMEOUT_SECONDS", "900")
+    os.environ.setdefault("DANUS_VERIFY_RETRIES", "1")
     host = os.getenv("VERIFY_HOST", "127.0.0.1")
     port = int(os.getenv("VERIFY_PORT", os.getenv("PORT", "8091")))
     uvicorn.run(app, host=host, port=port)

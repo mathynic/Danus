@@ -65,6 +65,12 @@ _CONDITIONAL_PREMISE_PATTERNS = (
 )
 
 _FACT_ID_PATTERN = re.compile(r"\b[0-9a-f]{16}\b")
+_EXPLICIT_CITATION_PATTERN = re.compile(
+    r"(?:\b[0-9a-f]{16}\b"
+    r"|\barXiv[:\s]*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\b"
+    r"|\b10\.\d{4,9}/[^\s,;)\]]+)",
+    re.IGNORECASE,
+)
 
 # P5: vague gestures at classical/well-known results without a specific citation.
 _VAGUE_GESTURE_PATTERNS = (
@@ -164,12 +170,26 @@ def check_unproven_conditional_premises(proof: str) -> Optional[str]:
 
 
 def check_vague_gestures(proof: str) -> Optional[str]:
-    """P5: reject a vague gesture at a 'well-known'/classical result with no citation."""
+    """P5: reject a vague gesture at a 'well-known'/classical result with no citation.
+
+    Mirrors P3's paragraph-scoped exemption: if the SAME paragraph already carries
+    an explicit citation marker (a 16-hex ``fact_id``, an ``arXiv`` identifier, or
+    a DOI), let the LLM verifier audit that citation substantively instead of
+    syntactically rejecting a cited proof with HTTP 400.
+    """
     if not VERIFY_REJECT_VAGUE_GESTURES or not isinstance(proof, str) or not proof:
         return None
     for pat in _VAGUE_GESTURE_PATTERNS:
-        m = pat.search(proof)
-        if m:
+        for m in pat.finditer(proof):
+            start, end = m.start(), m.end()
+            para_start = proof.rfind("\n\n", 0, start)
+            if para_start < 0:
+                para_start = 0
+            para_end = proof.find("\n\n", end)
+            if para_end < 0:
+                para_end = len(proof)
+            if _EXPLICIT_CITATION_PATTERN.search(proof[para_start:para_end]):
+                continue
             return (
                 f"Hard Prohibition P5: the proof gestures at a 'well-known'/classical "
                 f"result without a specific citation. Matched phrase: {m.group(0)!r}. "

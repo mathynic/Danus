@@ -26,6 +26,7 @@ class VerifyRequest(BaseModel):
     statement: str = Field(..., min_length=1)
     proof: str = Field(..., min_length=1)
     external_refs: Optional[List[Dict[str, Any]]] = None
+    project: Optional[str] = None
 
 
 app = FastAPI(title="Danus verify service", version="0.1.0")
@@ -62,11 +63,16 @@ def verify(request: VerifyRequest) -> Dict[str, Any]:
             detail=(f"Could not allocate a verifier run ID: {reason}. "
                     "Pi was not started and no verifier log is available."),
         ) from exc
+    extra: Dict[str, Any] = {}
     if request.external_refs:
+        extra["external_refs"] = request.external_refs
+    if request.project:
+        extra["project"] = request.project
+    if extra:
         return run_verification(
             run_id=run_id,
             statement=request.statement,
             proof=request.proof,
-            external_refs=request.external_refs,
+            **extra,
         )
     return run_verification(run_id=run_id, statement=request.statement, proof=request.proof)

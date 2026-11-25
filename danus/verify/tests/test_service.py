@@ -94,18 +94,23 @@ def test_verify_accept_contract():
     assert "repair_hints" in body
 
 
-def test_verify_forwards_optional_external_refs():
+def test_verify_forwards_optional_external_refs_and_project():
     captured = {}
 
-    def fake(run_id, statement, proof, external_refs=None):
+    def fake(run_id, statement, proof, external_refs=None, project=None):
         captured["external_refs"] = external_refs
+        captured["project"] = project
         return _CANNED_OK
 
     refs = [{"key": "Ben01", "url": "https://example.org/bennett.pdf", "cited_for": "Theorem 1.1"}]
     with _fake_run(fake):
-        resp = _client().post("/verify", json={"statement": _STMT, "proof": _PROOF, "external_refs": refs})
+        resp = _client().post(
+            "/verify",
+            json={"statement": _STMT, "proof": _PROOF, "external_refs": refs, "project": "sigma-3-cube"},
+        )
     assert resp.status_code == 200
     assert captured["external_refs"] == refs
+    assert captured["project"] == "sigma-3-cube"
 
 
 def test_verify_reject_verdict_still_200():
@@ -221,13 +226,15 @@ def test_main_entry_runs_uvicorn(monkeypatch):
     monkeypatch.setenv("VERIFY_HOST", "127.0.0.1")
     monkeypatch.setenv("VERIFY_PORT", "8199")
     monkeypatch.delenv("DANUS_VERIFY_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("DANUS_VERIFY_RETRIES", raising=False)
 
     runpy.run_module("danus.verify", run_name="__main__")
 
     assert calls["host"] == "127.0.0.1" and calls["port"] == 8199
     assert calls["app"] is not None
-    # the entrypoint sets a bounded default per-verification timeout
+    # the entrypoint sets a bounded default per-verification timeout and 1-shot retry
     assert os.environ.get("DANUS_VERIFY_TIMEOUT_SECONDS") == "900"
+    assert os.environ.get("DANUS_VERIFY_RETRIES") == "1"
 
 
 def main() -> None:

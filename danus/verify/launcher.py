@@ -101,6 +101,27 @@ def _timeout() -> Optional[int]:
     return seconds or None
 
 
+def _retries() -> int:
+    value = os.getenv("DANUS_VERIFY_RETRIES", "0").strip()
+    if not value:
+        return 0
+    try:
+        count = int(value)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=("Invalid verifier retry configuration: DANUS_VERIFY_RETRIES "
+                    "must be a non-negative integer (0 disables retries)."),
+        ) from exc
+    if count < 0:
+        raise HTTPException(
+            status_code=500,
+            detail=("Invalid verifier retry configuration: DANUS_VERIFY_RETRIES "
+                    "must be a non-negative integer (0 disables retries)."),
+        )
+    return count
+
+
 def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -128,12 +149,25 @@ def _results_dir(run_id: str) -> Path:
     return _results_root() / run_id
 
 
+_PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def build_prompt(
     run_id: str,
     statement: str,
     proof: str,
     external_refs: Optional[List[Dict[str, Any]]] = None,
+    project: Optional[str] = None,
+    retry_note: Optional[str] = None,
 ) -> str:
+    project_section = ""
+    if project and _PROJECT_NAME_RE.match(project.strip()):
+        pname = project.strip()
+        project_section = (
+            f" Project: {pname} "
+            f"(fact graph: runtime/projects/{pname}/fact_graph/facts/<fact_id>.md; "
+            f"glossary: runtime/projects/{pname}/fact_graph/glossary.json)."
+        )
     refs_section = ""
     if external_refs:
         refs_json = json.dumps(external_refs, ensure_ascii=False, indent=2)
@@ -142,11 +176,13 @@ def build_prompt(
             "independently verified via search_arxiv_theorems / read_paper_source / web_search):\n"
             f"{refs_json}"
         )
+    retry_section = f"\n\n{retry_note.strip()}" if retry_note and retry_note.strip() else ""
     return (
-        f"Run_id: {run_id}. Statement: {statement}. Proof:\n{proof}{refs_section}\n\n"
+        f"Run_id: {run_id}.{project_section} Statement: {statement}. Proof:\n{proof}{refs_section}\n\n"
         "Use AGENTS.md to verify the proof for the statement. Return the final "
         "verification payload as exactly one JSON object matching the Output JSON "
         "Contract. Do not wrap it in prose and do not write an output file."
+        f"{retry_section}"
     )
 
 
@@ -155,6 +191,8 @@ def build_verifier_command(
     statement: str,
     proof: str,
     external_refs: Optional[List[Dict[str, Any]]] = None,
+    project: Optional[str] = None,
+    retry_note: Optional[str] = None,
 ) -> List[str]:
     return harness.build_command(
         harness.VERIFIER_TEXT,
@@ -167,6 +205,8 @@ def build_verifier_command(
             statement=statement,
             proof=proof,
             external_refs=external_refs,
+            project=project,
+            retry_note=retry_note,
         ),
     )
 
@@ -317,6 +357,91 @@ def _canonical_fields(value: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+def _normalize_verdict_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.strip().strip("`*_ .:;").lower()
+    return value
+
+
+def _extract_declared_verdict(payload: Dict[str, Any]) -> Any:
+    """Read verdict from top-level or nested verification_report, rejecting conflicts."""
+    fields = _canonical_fields(payload)
+    top_verdict = _normalize_verdict_value(fields.get("verdict"))
+    nested_verdict = None
+    report_value = fields.get("verification_report")
+    if isinstance(report_value, dict):
+        nested_verdict = _normalize_verdict_value(_canonical_fields(report_value).get("verdict"))
+    if (
+        isinstance(top_verdict, str) and top_verdict
+        and isinstance(nested_verdict, str) and nested_verdict
+        and top_verdict != nested_verdict
+    ):
+        raise ValueError("conflicting verdict between top-level and verification_report")
+    return top_verdict if top_verdict not in (None, "") else nested_verdict
+
+
+def _sanitize_json_escapes_and_commas(text: str) -> str:
+    """Lossless fallback fixer for LaTeX backslashes and trailing commas in JSON.
+
+    Only invoked when strict ``json.JSONDecoder`` fails to recover any verdict.
+    Preserves valid JSON escapes (including already-escaped ``\\\\`` and
+    ``\\uXXXX``) while escaping invalid backslash sequences such as ``\\sigma``
+    or ``\\neq`` inside quoted strings, and removes trailing commas before
+    ``}`` or ``]`` outside strings.
+    """
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    in_string = False
+    valid_escapes = frozenset(('"', "\\", "/", "b", "f", "n", "r", "t"))
+    hex_chars = frozenset("0123456789abcdefABCDEF")
+
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == '"':
+                in_string = False
+                out.append(ch)
+                i += 1
+            elif ch == "\\":
+                if i + 1 >= n:
+                    out.append("\\\\")
+                    i += 1
+                else:
+                    nxt = text[i + 1]
+                    if nxt in valid_escapes:
+                        out.append("\\")
+                        out.append(nxt)
+                        i += 2
+                    elif nxt == "u" and i + 5 < n and all(c in hex_chars for c in text[i + 2 : i + 6]):
+                        out.append(text[i : i + 6])
+                        i += 6
+                    else:
+                        out.append("\\\\")
+                        i += 1
+            else:
+                out.append(ch)
+                i += 1
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+                i += 1
+            elif ch == ",":
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j < n and text[j] in ("}", "]"):
+                    i += 1
+                else:
+                    out.append(ch)
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
 def _normalize_verification_format(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Strip harmless extra fields and normalize spelling around the contract."""
 
@@ -358,9 +483,7 @@ def _normalize_verification_format(payload: Dict[str, Any]) -> Dict[str, Any]:
             })
         return findings
 
-    verdict = fields.get("verdict")
-    if isinstance(verdict, str):
-        verdict = verdict.strip().strip("`*_ .:;").lower()
+    verdict = _extract_declared_verdict(payload)
     critical_errors = normalize_findings(report.get("critical_errors"), "critical_errors")
     gaps = normalize_findings(report.get("gaps"), "gaps")
     summary = report.get("summary", report.get("conclusion"))
@@ -374,7 +497,9 @@ def _normalize_verification_format(payload: Dict[str, Any]) -> Dict[str, Any]:
             summary = "Verifier returned a correct verdict; the summary was omitted."
         else:
             raise ValueError("verification_report.summary is missing or is not a string")
-    hints = fields.get("repair_hints", "")
+    hints = fields.get("repair_hints")
+    if hints is None or (isinstance(hints, str) and not hints.strip()):
+        hints = report.get("repair_hints", "")
     if isinstance(hints, list) and all(isinstance(item, str) for item in hints):
         hints = "\n".join(hints)
     if verdict == "correct" and not critical_errors and not gaps:
@@ -397,6 +522,33 @@ def _normalize_verification_format(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _scan_payloads(candidate: str, *, strict: bool) -> tuple[List[Dict[str, Any]], List[str], List[str]]:
+    decoder = json.JSONDecoder(strict=strict)
+    payloads: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    declared_verdicts: List[str] = []
+    start = candidate.find("{")
+    while start >= 0:
+        try:
+            payload, end = decoder.raw_decode(candidate, start)
+        except json.JSONDecodeError:
+            start = candidate.find("{", start + 1)
+            continue
+        if isinstance(payload, dict):
+            try:
+                declared = _extract_declared_verdict(payload)
+                if isinstance(declared, str) and declared:
+                    declared_verdicts.append(declared)
+                normalized = _normalize_verification_format(payload)
+                payloads.append(validate_verification_payload(normalized))
+            except ValueError as exc:
+                errors.append(str(exc))
+        # A successfully decoded outer object owns its nested braces. Jump past
+        # it so a nested verification_report cannot mask the outer error.
+        start = candidate.find("{", max(end, start + 1))
+    return payloads, errors, declared_verdicts
+
+
 def _decode_payload(text: str) -> Dict[str, Any]:
     """Recover a non-ambiguous verdict object from raw JSON or wrapped text.
 
@@ -413,30 +565,16 @@ def _decode_payload(text: str) -> Dict[str, Any]:
     if fenced is not None:
         candidate = fenced.group(1).strip()
 
-    decoder = json.JSONDecoder()
-    payloads: List[Dict[str, Any]] = []
-    errors: List[str] = []
-    declared_verdicts: List[str] = []
-    start = candidate.find("{")
-    while start >= 0:
-        try:
-            payload, end = decoder.raw_decode(candidate, start)
-        except json.JSONDecodeError:
-            start = candidate.find("{", start + 1)
-            continue
-        if isinstance(payload, dict):
-            declared = _canonical_fields(payload).get("verdict")
-            if isinstance(declared, str):
-                declared = declared.strip().strip("`*_ .:;").lower()
-                declared_verdicts.append(declared)
-            try:
-                normalized = _normalize_verification_format(payload)
-                payloads.append(validate_verification_payload(normalized))
-            except ValueError as exc:
-                errors.append(str(exc))
-        # A successfully decoded outer object owns its nested braces. Jump past
-        # it so a nested verification_report cannot mask the outer error.
-        start = candidate.find("{", max(end, start + 1))
+    payloads, errors, declared_verdicts = _scan_payloads(candidate, strict=True)
+    if not payloads and not any(v in ("error", "unavailable") for v in declared_verdicts):
+        decisions_strict = {v for v in declared_verdicts if v in ("correct", "wrong")}
+        if len(decisions_strict) <= 1 and not any("conflicting verdict" in e for e in errors):
+            sanitized = _sanitize_json_escapes_and_commas(candidate)
+            fb_payloads, fb_errors, fb_declared = _scan_payloads(sanitized, strict=False)
+            if fb_payloads or fb_declared:
+                payloads, errors, declared_verdicts = fb_payloads, fb_errors, fb_declared
+            elif fb_errors and not errors:
+                errors = fb_errors
 
     if any(verdict in ("error", "unavailable") for verdict in declared_verdicts):
         raise PiVerifierStopped(
@@ -444,7 +582,7 @@ def _decode_payload(text: str) -> Dict[str, Any]:
         )
     decisions = {verdict for verdict in declared_verdicts
                  if verdict in ("correct", "wrong")}
-    if len(decisions) > 1:
+    if len(decisions) > 1 or any("conflicting verdict" in err for err in errors):
         raise ValueError(
             "conflicting verifier verdict objects: final response contains both correct and wrong"
         )
@@ -542,13 +680,29 @@ def _captured_text(value: Any) -> str:
     return ""
 
 
+def _is_retryable_stop(exc: PiVerifierStopped) -> bool:
+    """Only retry transient provider/abort stops, never explicit or permanent failures."""
+    msg = str(exc).casefold()
+    non_retryable = (
+        "reported an operational failure",
+        "rejected authentication",
+        "not found or is unsupported",
+        "context or input limit",
+        "output limit",
+        "output-token limit",
+        "rate limit or quota",
+    )
+    return not any(marker in msg for marker in non_retryable)
+
+
 def run_verification(
     run_id: str,
     statement: str,
     proof: str,
     external_refs: Optional[List[Dict[str, Any]]] = None,
+    project: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run one cold Pi verifier and return only a strictly valid verdict."""
+    """Run one cold Pi verifier (with bounded non-verdict retries) and return a valid verdict."""
 
     try:
         results_dir = _results_dir(run_id)
@@ -570,11 +724,13 @@ def run_verification(
             statement=statement,
             proof=proof,
             external_refs=external_refs,
+            project=project,
         )
         env = harness.subprocess_environment(cmd[0])
         env.update({"DANUS_ROLE": "verifier",
                     "DANUS_EXECUTION_PROFILE": harness.VERIFIER_TEXT})
         timeout_seconds = _timeout()
+        max_retries = _retries()
     except HTTPException as exc:
         detail = f"{exc.detail}. Verification run {run_id}; no Pi process was started."
         raise HTTPException(status_code=exc.status_code, detail=detail) from exc
@@ -586,85 +742,140 @@ def run_verification(
                     f"Verification run {run_id}; no Pi process was started."),
         ) from exc
 
-    started_at = datetime.now(timezone.utc).isoformat()
-    started_clock = time.monotonic()
-    try:
-        completed = subprocess.run(
-            cmd, cwd=home, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, errors="replace", timeout=timeout_seconds, check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        stdout = _captured_text(exc.stdout)
-        stderr = _captured_text(exc.stderr)
-        log_error = _try_write_log(
-            log_path, cmd, started_at, stdout, stderr,
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            duration_seconds=time.monotonic() - started_clock,
-            timed_out=True,
-        )
-        raise HTTPException(status_code=504,
-                            detail=(f"Pi verifier timed out after {exc.timeout}s. "
-                                    f"Verification run {run_id}. "
-                                    f"{_with_log_status(log_path, log_error)}")) from exc
-    except OSError as exc:
-        log_error = _try_write_log(
-            log_path, cmd, started_at, "", str(exc),
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            duration_seconds=time.monotonic() - started_clock,
-        )
-        raise HTTPException(status_code=500,
-                            detail=(f"Pi verifier failed to start: {exc.strerror or type(exc).__name__}. "
-                                    f"Verification run {run_id}. "
-                                    f"{_with_log_status(log_path, log_error)}")) from exc
-    except Exception as exc:
-        reason = " ".join(str(exc).split())[:300] or type(exc).__name__
-        log_error = _try_write_log(
-            log_path, cmd, started_at, "", f"{type(exc).__name__}: {reason}",
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            duration_seconds=time.monotonic() - started_clock,
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=(f"Pi verifier process failed before returning an exit status: "
-                    f"{type(exc).__name__}: {reason}. Verification run {run_id}. "
-                    f"{_with_log_status(log_path, log_error)}"),
-        ) from exc
+    retry_note: Optional[str] = None
+    total_attempts = 1 + max_retries
+    for attempt in range(1, total_attempts + 1):
+        if attempt > 1:
+            cmd = build_verifier_command(
+                run_id=run_id,
+                statement=statement,
+                proof=proof,
+                external_refs=external_refs,
+                project=project,
+                retry_note=retry_note,
+            )
+        started_at = datetime.now(timezone.utc).isoformat()
+        started_clock = time.monotonic()
+        try:
+            completed = subprocess.run(
+                cmd, cwd=home, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", timeout=timeout_seconds, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout = _captured_text(exc.stdout)
+            stderr = _captured_text(exc.stderr)
+            log_error = _try_write_log(
+                log_path, cmd, started_at, stdout, stderr,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                duration_seconds=time.monotonic() - started_clock,
+                timed_out=True,
+            )
+            raise HTTPException(status_code=504,
+                                detail=(f"Pi verifier timed out after {exc.timeout}s. "
+                                        f"Verification run {run_id}. "
+                                        f"{_with_log_status(log_path, log_error)}")) from exc
+        except OSError as exc:
+            log_error = _try_write_log(
+                log_path, cmd, started_at, "", str(exc),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                duration_seconds=time.monotonic() - started_clock,
+            )
+            raise HTTPException(status_code=500,
+                                detail=(f"Pi verifier failed to start: {exc.strerror or type(exc).__name__}. "
+                                        f"Verification run {run_id}. "
+                                        f"{_with_log_status(log_path, log_error)}")) from exc
+        except Exception as exc:
+            reason = " ".join(str(exc).split())[:300] or type(exc).__name__
+            log_error = _try_write_log(
+                log_path, cmd, started_at, "", f"{type(exc).__name__}: {reason}",
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                duration_seconds=time.monotonic() - started_clock,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Pi verifier process failed before returning an exit status: "
+                        f"{type(exc).__name__}: {reason}. Verification run {run_id}. "
+                        f"{_with_log_status(log_path, log_error)}"),
+            ) from exc
 
-    log_error = _try_write_log(
-        log_path, cmd, started_at, completed.stdout, completed.stderr,
-        finished_at=datetime.now(timezone.utc).isoformat(),
-        duration_seconds=time.monotonic() - started_clock,
-        returncode=completed.returncode,
-    )
-    if completed.returncode != 0:
-        reason = _verification_failure_reason(completed.stdout, completed.stderr)
-        raise HTTPException(status_code=500,
-                            detail=(f"Pi verifier failed with exit code {completed.returncode}: {reason}. "
-                                    f"Verification run {run_id}. "
-                                    f"{_with_log_status(log_path, log_error)}"))
-    try:
-        payload = parse_pi_verification(completed.stdout)
-    except PiVerifierStopped as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=(f"Pi verifier did not complete a final response: {exc}. "
-                    f"Verification run {run_id}. {_with_log_status(log_path, log_error)}"),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=500,
-                            detail=(f"Pi verifier completed with exit code 0, but its final response "
-                                    f"was rejected by Danus's JSON contract: {exc}. "
-                                    f"Verification run {run_id}. "
-                                    f"{_with_log_status(log_path, log_error)}")) from exc
-    if log_error:
-        raise HTTPException(
-            status_code=500,
-            detail=(f"Pi verifier returned a valid {payload['verdict']} response, but the service "
-                    f"withheld it because the audit log could not be saved. {log_error}. "
-                    f"Verification run {run_id}; no verdict reached the fact-submission gate."),
+        finished_at = datetime.now(timezone.utc).isoformat()
+        duration = time.monotonic() - started_clock
+        if completed.returncode != 0:
+            log_error = _try_write_log(
+                log_path, cmd, started_at, completed.stdout, completed.stderr,
+                finished_at=finished_at, duration_seconds=duration,
+                returncode=completed.returncode,
+            )
+            reason = _verification_failure_reason(completed.stdout, completed.stderr)
+            raise HTTPException(status_code=500,
+                                detail=(f"Pi verifier failed with exit code {completed.returncode}: {reason}. "
+                                        f"Verification run {run_id}. "
+                                        f"{_with_log_status(log_path, log_error)}"))
+        try:
+            payload = parse_pi_verification(completed.stdout)
+        except PiVerifierStopped as exc:
+            if attempt < total_attempts and _is_retryable_stop(exc):
+                _try_write_log(
+                    results_dir / f"attempt_{attempt}.log.md", cmd, started_at,
+                    completed.stdout, completed.stderr,
+                    finished_at=finished_at, duration_seconds=duration,
+                    returncode=completed.returncode,
+                )
+                retry_note = None
+                continue
+            log_error = _try_write_log(
+                log_path, cmd, started_at, completed.stdout, completed.stderr,
+                finished_at=finished_at, duration_seconds=duration,
+                returncode=completed.returncode,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=(f"Pi verifier did not complete a final response: {exc}. "
+                        f"Verification run {run_id}. {_with_log_status(log_path, log_error)}"),
+            ) from exc
+        except ValueError as exc:
+            if attempt < total_attempts:
+                _try_write_log(
+                    results_dir / f"attempt_{attempt}.log.md", cmd, started_at,
+                    completed.stdout, completed.stderr,
+                    finished_at=finished_at, duration_seconds=duration,
+                    returncode=completed.returncode,
+                )
+                retry_note = (
+                    "Formatting reminder: the previous verifier attempt could not be parsed "
+                    "against the Output JSON Contract. Return ONLY one valid JSON object with "
+                    'top-level keys "verification_report" (with "summary", "critical_errors", '
+                    '"gaps"), "verdict" ("correct" or "wrong"), and "repair_hints". Escape '
+                    "backslashes in JSON strings."
+                )
+                continue
+            log_error = _try_write_log(
+                log_path, cmd, started_at, completed.stdout, completed.stderr,
+                finished_at=finished_at, duration_seconds=duration,
+                returncode=completed.returncode,
+            )
+            raise HTTPException(status_code=500,
+                                detail=(f"Pi verifier completed with exit code 0, but its final response "
+                                        f"was rejected by Danus's JSON contract: {exc}. "
+                                        f"Verification run {run_id}. "
+                                        f"{_with_log_status(log_path, log_error)}")) from exc
+
+        log_error = _try_write_log(
+            log_path, cmd, started_at, completed.stdout, completed.stderr,
+            finished_at=finished_at, duration_seconds=duration,
+            returncode=completed.returncode,
         )
-    return payload
+        if log_error:
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Pi verifier returned a valid {payload['verdict']} response, but the service "
+                        f"withheld it because the audit log could not be saved. {log_error}. "
+                        f"Verification run {run_id}; no verdict reached the fact-submission gate."),
+            )
+        return payload
+
+    raise HTTPException(status_code=500, detail=f"Pi verifier exhausted retries. Verification run {run_id}.")
 
 
 # Compatibility aliases for integrations that still import the Codex-era names.
