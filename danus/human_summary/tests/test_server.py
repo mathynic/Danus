@@ -233,6 +233,9 @@ def test_project_resolution_by_name():
             with _fake_codex(stdout=_CLEAN_REPORT, returncode=0):
                 out = server.summary_write(project="odd_sum")
             assert out["status"] == "ok"
+            assert out["mode"] == "single_pass"
+            assert out["total_facts"] == 3 and out["full_proof_facts"] == 3
+            assert out["log_path"] and Path(out["log_path"]).is_file()
             assert out["report_md_path"].startswith(str(proj))
             for bad in ("../evil", "a/b", "/abs"):
                 try:
@@ -240,6 +243,115 @@ def test_project_resolution_by_name():
                     assert False, f"should reject {bad!r}"
                 except RuntimeError:
                     pass
+
+
+def test_summary_write_strips_outer_markdown_fence():
+    fenced = "```markdown\n" + _CLEAN_REPORT + "```\n"
+    with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None), \
+            _fake_codex(stdout=fenced, returncode=0):
+        out = server.summary_write()
+        assert out["status"] == "ok"
+        written = Path(out["report_md_path"]).read_text(encoding="utf-8")
+        assert written.startswith("# Progress report") and not written.startswith("```")
+
+
+def test_summary_write_json_mode_detects_truncation_and_accepts_stop():
+    import json
+    truncated_ev = json.dumps({
+        "type": "message_end",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": _CLEAN_REPORT}],
+            "stopReason": "maxTokens",
+        },
+    })
+    ok_ev = json.dumps({
+        "type": "message_end",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": _CLEAN_REPORT}],
+            "stopReason": "stop",
+        },
+    })
+    with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+        with _fake_codex(stdout=truncated_ev + "\n", returncode=0):
+            bad = server.summary_write()
+        assert bad["status"] == "error" and "maxTokens" in bad["error"]
+        assert not Path(bad["report_md_path"]).exists()
+
+        with _fake_codex(stdout=ok_ev + "\n", returncode=0):
+            good = server.summary_write()
+        assert good["status"] == "ok"
+        assert Path(good["report_md_path"]).read_text(encoding="utf-8") == _CLEAN_REPORT
+
+
+def test_summary_write_curated_mode_and_bad_fact_ids():
+    with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+        with _fake_codex(stdout=_CLEAN_REPORT, returncode=0):
+            bad = server.summary_write(fact_ids=["nonexistent_fact"])
+        assert bad["status"] == "bad_fact_ids" and bad["unknown_fact_ids"] == ["nonexistent_fact"]
+        assert not Path(bad["report_md_path"]).exists()
+
+        with _fake_codex(stdout=_CLEAN_REPORT, returncode=0):
+            ok = server.summary_write(fact_ids=["fact_odd_sum_main"], focus="Focus on induction")
+        assert ok["status"] == "ok" and ok["mode"] == "curated"
+        assert ok["full_proof_facts"] == 1 and ok["statement_only_facts"] >= 1
+
+
+def test_summary_write_two_phase_selector_and_dag_fallback():
+    calls = []
+    orig = server.driver.run_agent
+
+    def fake_selector_then_writer(prompt, *, model, thinking, timeout=0, json_mode=False):
+        calls.append(prompt)
+        if "VERIFIED_STATEMENTS_CATALOG" in prompt:
+            return subprocess.CompletedProcess(
+                args=["fake"], returncode=0,
+                stdout='{"essential_results": [3], "supporting_results": [1, 2]}',
+                stderr="",
+            )
+        return subprocess.CompletedProcess(args=["fake"], returncode=0, stdout=_CLEAN_REPORT, stderr="")
+
+    server.driver.run_agent = fake_selector_then_writer
+    try:
+        # Budget smaller than full prompt triggers two-phase automatically.
+        with temp_project() as pdir, env(
+            DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None,
+            DANUS_HUMAN_SUMMARY_CHAR_BUDGET="5000",
+        ):
+            out = server.summary_write()
+            assert out["status"] == "ok" and out["mode"] == "two_phase"
+            assert out["selection_source"] in ("selector", "selector_batched")
+            assert len(calls) >= 2
+            assert Path(out["log_path"]).is_file()
+    finally:
+        server.driver.run_agent = orig
+
+    # Unparseable selector output falls back cleanly to DAG centrality.
+    def fake_bad_selector(prompt, *, model, thinking, timeout=0, json_mode=False):
+        if "VERIFIED_STATEMENTS_CATALOG" in prompt:
+            return subprocess.CompletedProcess(args=["fake"], returncode=0, stdout="not json at all", stderr="")
+        return subprocess.CompletedProcess(args=["fake"], returncode=0, stdout=_CLEAN_REPORT, stderr="")
+
+    server.driver.run_agent = fake_bad_selector
+    try:
+        with temp_project() as pdir, env(
+            DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None,
+            DANUS_HUMAN_SUMMARY_CHAR_BUDGET="5000",
+        ):
+            out2 = server.summary_write()
+            assert out2["status"] == "ok" and out2["mode"] == "two_phase"
+            assert out2["selection_source"] == "dag_fallback"
+            assert out2["full_proof_facts"] >= 1
+    finally:
+        server.driver.run_agent = orig
+
+
+def test_leak_findings_reports_multiple_distinct_matches():
+    hits = server.leak_findings("See 161f436b1c2d3e4f and aabbccddeeff0011.")
+    assert len(hits) == 2
+    assert any("161f436b1c2d3e4f" in h for h in hits)
+    assert any("aabbccddeeff0011" in h for h in hits)
 
 
 def main() -> None:

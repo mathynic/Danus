@@ -63,6 +63,7 @@ def run_agent(
     timeout: int = DEFAULT_TIMEOUT,
     networked: bool = False,
     gateway_role: str = "verifier",
+    json_mode: bool = False,
 ) -> subprocess.CompletedProcess:
     """Drive Pi once: prompt on stdin and artifact-only text on stdout.
 
@@ -94,6 +95,7 @@ def run_agent(
             binary=pi_bin,
             model=model,
             thinking=thinking,
+            json_mode=json_mode,
         )
     env = harness.subprocess_environment(pi_bin)
     env["DANUS_EXECUTION_PROFILE"] = (

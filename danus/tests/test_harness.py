@@ -107,6 +107,15 @@ def test_pi_offline_author_is_context_and_tool_free():
         "--no-prompt-templates", "--no-themes", "--model",
         "local-qwen/author", "--thinking", "low",
     ]
+    json_cmd = harness.build_command(
+        harness.AUTHOR_OFFLINE_TEXT,
+        backend=harness.PI,
+        binary="/x/pi",
+        model="local-qwen/author",
+        thinking="low",
+        json_mode=True,
+    )
+    assert json_cmd[:4] == ["/x/pi", "--mode", "json", "--print"]
 
 
 def test_pi_networked_author_has_only_explicit_read_only_extensions():

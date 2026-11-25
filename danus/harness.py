@@ -224,14 +224,19 @@ def pi_author_offline_command(
     binary: str,
     model: str,
     thinking: str,
+    *,
+    json_mode: bool = False,
 ) -> List[str]:
     """Build a context-free, tool-free Pi artifact-authoring call.
 
     The assembled prompt is intentionally supplied over stdin by the caller.
+    With ``json_mode=True``, Pi emits JSONL events so callers can verify
+    ``stopReason == "stop"`` and detect silent output truncation.
     """
 
     return [
         binary,
+        *(["--mode", "json"] if json_mode else []),
         "--print",
         "--no-session",
         "--no-tools",
@@ -345,6 +350,7 @@ def build_command(
     backend: str = CODEX,
     extension: Optional[str] = None,
     web_extension: Optional[str] = None,
+    json_mode: bool = False,
 ) -> List[str]:
     """Build a harness command for one explicit execution profile.
 
@@ -379,6 +385,7 @@ def build_command(
         if profile == AUTHOR_OFFLINE_TEXT:
             return pi_author_offline_command(
                 resolved_binary, resolved_model, resolved_thinking,
+                json_mode=json_mode,
             )
         return pi_author_networked_command(
             resolved_binary, resolved_model, resolved_thinking,

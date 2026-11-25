@@ -55,7 +55,12 @@ _GAP_RE = re.compile(r"\[GAP:[^\]]*\]")
 # 'worker' / 'verifier' / 'predecessors' — those legitimately appear in real
 # math/CS papers, and the paper keeps a predecessor-DAG note for internal \\ref.
 _LEAK_PATTERNS = [
-    (r"\b[0-9a-f]{16}\b", "16-hex id (fact_id / hash prefix)"),
+    # Bare 16-digit decimals (e.g. integers or float64 digits like 3.1415926535897932)
+    # are legitimate mathematics, not fact_id leaks. Require at least one hex letter
+    # for bare tokens; still catch digit-only ids when explicitly labelled.
+    (r"\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}\b", "16-hex id (fact_id / hash prefix)"),
+    (r"(?i)\b(?:fact(?:_id|\s+id)?|hash(?:\s+prefix)?)\s*[:=#]?\s*[\"'`]?\b[0-9]{16}\b",
+     "16-hex id (explicitly labelled decimal token)"),
     (r"(?im)^\s*author:", "'author:' frontmatter line"),
     (r"(?i)\bfact_[a-z0-9_]+", "'fact_' slug / identifier"),
     (r"(?i)\bmaster_guidance\b", "'master_guidance' (strategy-consult machinery)"),

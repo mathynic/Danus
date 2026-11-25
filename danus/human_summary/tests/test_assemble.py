@@ -126,6 +126,88 @@ def test_missing_required_file_raises():
             pass
 
 
+def test_inline_fact_id_and_machinery_scrubbing_preserves_decimal_math():
+    from danus.core import FactGraph
+    from danus.human_summary.server import leak_findings
+
+    with temp_project() as pdir:
+        fg = FactGraph(pdir)
+        f1 = fg.add(
+            problem_id="P", author="worker_high",
+            statement="For all n >= 1, 16*phi(S) = 6992962672132096.",
+            proof="Direct arithmetic check.",
+            glossary_introduces={"phi(S)": "Euler totient applied to S"},
+        )
+        fg.add(
+            problem_id="P", author="worker_high",
+            statement="Consequence of the totient identity.",
+            proof=(
+                f"By fact {f1} (and dangling ref deadbeef12345678 / fact_old_slug), "
+                "following master_guidance from global memory after verifier and worker "
+                "checked its predecessors via fact_submit, the identity holds."
+            ),
+            predecessors=[f1],
+        )
+        bundle = assemble.fact_bundle(pdir)
+        assert leak_findings(bundle) == []
+        prompt = assemble.build_prompt(pdir)
+        # The embedded VERIFIED_RESULTS + PROJECT_GLOSSARY sections must be completely leak-free
+        # (REPORT_WRITER_PROMPT.md itself legitimately lists forbidden terms as negative examples).
+        after_problem = prompt.split("===== BEGIN PROJECT_GLOSSARY", 1)[1]
+        assert leak_findings(after_problem) == []
+        assert "6992962672132096" in prompt  # decimal math value preserved
+        assert f1 not in prompt and "deadbeef12345678" not in prompt and "fact_old_slug" not in prompt
+        assert "PROJECT_GLOSSARY" in prompt and "Euler totient applied to S" in prompt
+
+        # Boundary guard: even if a real fact_id happens to be all-decimal, it must not
+        # corrupt a longer (>16-digit) number containing it as a substring, nor 16-digit decimals.
+        scrubbed = assemble.scrub_math_body(
+            "Use 1234567890123456, keep 99123456789012345688 and 3.1415926535897932.",
+            {"1234567890123456": "Result 1"},
+        )
+        assert scrubbed == "Use Result 1, keep 99123456789012345688 and 3.1415926535897932."
+        assert leak_findings(scrubbed) == []
+
+
+def test_curated_prompt_and_unknown_fact_ids():
+    with temp_project() as pdir:
+        prompt, stats = assemble.build_curated_prompt(
+            pdir, ["fact_odd_sum_main"], focus="Highlight the induction step."
+        )
+        assert prompt is not None
+        assert stats["full_proof_facts"] == 1
+        assert stats["statement_only_facts"] >= 1
+        assert "REPORT_FOCUS" in prompt and "Highlight the induction step." in prompt
+        assert "SUPPORTING_STATEMENTS" in prompt
+
+        bad_prompt, bad_stats = assemble.build_curated_prompt(pdir, ["does_not_exist"])
+        assert bad_prompt is None and bad_stats["unknown_fact_ids"] == ["does_not_exist"]
+
+
+def test_selector_prompt_batches_and_budgeted_selection():
+    with temp_project() as pdir:
+        ids, entries, labels = assemble.statements_catalog(pdir)
+        assert len(entries) == 3
+        sel = assemble.build_selector_prompt(pdir, entries)
+        assert "VERIFIED_STATEMENTS_CATALOG" in sel
+        assert "fact_odd_sum_main" not in sel
+        assert "essential_results" in sel
+
+        # Small batch cap forces deterministic multi-batch slicing.
+        batches = assemble.slice_catalog_batches(entries, max_batch_chars=1)
+        assert len(batches) == len(entries)
+
+        # Heuristic select + strict budget packing produces bounded output.
+        ess, sup = assemble.heuristic_select(entries, char_budget_limit=8000)
+        assert ess
+        prompt, stats = assemble.build_selected_prompt(
+            pdir, entries, ess, sup, id_to_label=labels, budget=25000
+        )
+        assert stats["total_facts"] == 3
+        assert stats["full_proof_facts"] >= 1
+        assert stats["prompt_chars"] == len(prompt)
+
+
 def main() -> None:
     test_embeds_writer_prompt_problem_and_proof_verbatim()
     print("  [ok] assemble embeds writer prompt + PROBLEM.md + fact proof text (verbatim)")

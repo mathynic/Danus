@@ -101,8 +101,10 @@ gets an isolated `<project>/papers/<paper_id>/`). See the write-paper skill READ
 |---|---|
 | `summary_write` | render a human-readable, id-free progress report (compiled PDF) from the fact graph — precise problem statement, partial results with real proof sketches, the main obstacle, a neutral timeline, and the remaining lemma |
 
-`summary_write` takes an optional `language` (else it follows the operator's
-language in `OPERATOR.md`).
+`summary_write` takes optional `language` (else follows `OPERATOR.md`),
+`fact_ids` (curate load-bearing facts directly), and `focus` (editorial focus
+note). Large projects over `DANUS_HUMAN_SUMMARY_CHAR_BUDGET` automatically run
+a bounded two-phase statements selector → writer pipeline.
 
 ---
 

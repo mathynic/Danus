@@ -147,13 +147,20 @@ def classify_outcome(cp_or_exc: Any, *, artifact_noun: str = "artifact") -> Dict
 # generic leak scanner                                                        #
 # --------------------------------------------------------------------------- #
 
-def leak_findings(text: str, patterns: Sequence[Tuple[str, str]]) -> List[str]:
-    """Every leak-pattern hit in ``text`` (human-readable). Each ``patterns`` entry
-    is ``(regex, label)``; the caller supplies the pattern set appropriate to its
-    artifact. Empty list ⇒ the text is clean of every supplied pattern."""
+def leak_findings(text: str, patterns: Sequence[Tuple[str, str]], max_per_pattern: int = 5) -> List[str]:
+    """Every leak-pattern hit in ``text`` (human-readable, deduplicated). Each
+    ``patterns`` entry is ``(regex, label)``; the caller supplies the pattern
+    set appropriate to its artifact. Reports up to ``max_per_pattern`` distinct
+    matched tokens per pattern so multiple leaks in one category are not hidden.
+    Empty list ⇒ the text is clean of every supplied pattern."""
     hits: List[str] = []
     for pattern, label in patterns:
-        m = re.search(pattern, text)
-        if m:
-            hits.append(f"{label}: matched {m.group(0)!r}")
+        seen: List[str] = []
+        for m in re.finditer(pattern, text):
+            tok = m.group(0)
+            if tok not in seen:
+                seen.append(tok)
+                hits.append(f"{label}: matched {tok!r}")
+                if len(seen) >= max_per_pattern:
+                    break
     return hits

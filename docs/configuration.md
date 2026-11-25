@@ -188,6 +188,8 @@ migrated. Pi assignments are defined in the first section above.
 | variable | default | meaning |
 |---|---|---|
 | `DANUS_CHROME_BIN` | (auto-detect) | headless Chrome/Chromium for human-summary PDF |
+| `DANUS_HUMAN_SUMMARY_CHAR_BUDGET` | `400000` | char budget for single-pass `summary_write`; over it, automatically runs two-phase statements selector → bounded writer |
+| `DANUS_HUMAN_SUMMARY_RUN_LOG` | on | per-call `summary_write` diagnostic logs (`0` disables) |
 | `TEX_ENGINE` | `pdflatex` | write-paper LaTeX engine (`xelatex`/`lualatex`/`tectonic`) |
 | `DANUS_WRITE_PAPER_RUN_LOG` | on | per-call write-paper diagnostic logs (`0` disables) |
 | `DANUS_PAPER_VERIFY_WHOLE_DOC_CAP` | `700000` | char budget for one whole-paper math-verify call; over it the tool reports `too_large` (the main agent decomposes — the tool never auto-splits) |

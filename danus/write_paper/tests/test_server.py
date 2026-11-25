@@ -136,6 +136,29 @@ def test_paper_write_leak_gate_removes_stale_clean_tex():
         assert Path(out["leaky_tex_path"]).exists()
 
 
+def test_paper_write_allows_16_digit_decimal_constants_but_catches_labeled_ids():
+    # Legitimate 16-digit decimal constants (e.g. integers or float64 approximations)
+    # must not false-positive as 16-hex fact_id leaks, while explicitly labeled 16-digit
+    # ids must still be quarantined.
+    with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+        clean_tex = (
+            "\\documentclass{amsart}\n\\begin{document}\n"
+            "We compute $16\\varphi(S) = 6992962672132096$ and $\\pi \\approx 3.1415926535897932$.\n"
+            "\\end{document}\n"
+        )
+        with _fake_codex(stdout=clean_tex, returncode=0):
+            out = server.paper_write()
+        assert out["status"] == "ok", out
+
+        labeled_leaky_tex = clean_tex.replace(
+            "\\end{document}",
+            "% fact_id: 1234567890123456\n\\end{document}",
+        )
+        with _fake_codex(stdout=labeled_leaky_tex, returncode=0):
+            out2 = server.paper_write()
+        assert out2["status"] == "leak", out2
+
+
 def test_paper_revise_gap_fill_carries_feedback_notes_and_facts():
     # The main-agent -> reviser INTERFACE: after the whole-doc verifier flags gaps,
     # the main agent passes verifier_feedback + its own notes + the facts it chose to
