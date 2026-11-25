@@ -213,7 +213,7 @@ def pi_verifier_command(
         "--no-extensions",
         "--extension", extension or pi_extension_path(),
         *(["--extension", web] if web else []),
-        "--tools", "read,search_arxiv_theorems" + (",web_search" if web else ""),
+        "--tools", "read,search_arxiv_theorems,read_paper_source" + (",web_search" if web else ""),
         "--model", model,
         "--thinking", thinking,
         prompt,
@@ -302,7 +302,7 @@ def pi_author_networked_command(
     default_web = pi_web_extension_path()
     web_extension = web_extension or default_web
     extensions = [extension or pi_extension_path()]
-    tools = ["search_arxiv_theorems"]
+    tools = ["search_arxiv_theorems", "read_paper_source"]
     if web_extension:
         extensions.append(web_extension)
         tools.append("web_search")

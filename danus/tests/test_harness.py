@@ -64,7 +64,7 @@ def test_pi_verifier_is_fresh_and_read_only():
         "/x/pi", "--mode", "json", "--print", "--no-session", "--approve",
         "--no-extensions", "--extension", "/repo/danus-tools/index.ts",
         "--extension", "/repo/web-search/index.ts",
-        "--tools", "read,search_arxiv_theorems,web_search", "--model",
+        "--tools", "read,search_arxiv_theorems,read_paper_source,web_search", "--model",
         "local-qwen/verifier", "--thinking", "low", "verify",
     ]
 
@@ -124,7 +124,7 @@ def test_pi_networked_author_has_only_explicit_read_only_extensions():
         "--no-context-files", "--no-skills", "--no-extensions",
         "--extension", "/repo/danus-tools/index.ts",
         "--extension", "/repo/web-search/index.ts", "--no-prompt-templates",
-        "--no-themes", "--tools", "search_arxiv_theorems,web_search", "--model",
+        "--no-themes", "--tools", "search_arxiv_theorems,read_paper_source,web_search", "--model",
         "local-qwen/reference", "--thinking", "low",
     ]
     assert not {"read", "write", "edit", "bash"}.intersection(
@@ -138,7 +138,7 @@ def test_pi_networked_author_accepts_explicit_web_extension_override():
         web_extension="web.ts",
     )
     assert command.count("--extension") == 2
-    assert command[command.index("--tools") + 1] == "search_arxiv_theorems,web_search"
+    assert command[command.index("--tools") + 1] == "search_arxiv_theorems,read_paper_source,web_search"
 
 
 def test_profile_validation_fails_before_launch():

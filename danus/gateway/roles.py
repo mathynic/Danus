@@ -7,11 +7,12 @@ logic scattered across the server.
 Invariants (load-bearing — see ARCHITECTURE.md §3):
   - ``main`` has NO ``fact_submit``: the orchestrator does no math and can never
     fabricate a fact.
-  - ``verifier`` is read-only: only ``search_arxiv_theorems`` (it reads the fact
-    graph as files, writes nothing).
+  - ``verifier`` is read-only: only ``search_arxiv_theorems`` and
+    ``read_paper_source`` (it reads the fact graph as files, writes nothing).
   - ``worker`` is the only role that can ``fact_submit`` (verifier-gated write).
-All three roles get ``search_arxiv_theorems`` (literature grounding); ``worker``
-and ``main`` additionally get ``fact_search`` and ``fact_open`` for verified facts.
+All three roles get ``search_arxiv_theorems`` and ``read_paper_source``
+(literature grounding + bounded primary-source inspection); ``worker`` and
+``main`` additionally get ``fact_search`` and ``fact_open`` for verified facts.
 The separately loaded Pi ``web_search`` extension mirrors literature access for
 main, worker, and verifier profiles; it is intentionally not a Python gateway
 tool and therefore does not appear in this table.
@@ -31,12 +32,13 @@ ALL_TOOLS: Tuple[str, ...] = (
     "fact_open",
     "fact_revoke",
     "search_arxiv_theorems",
+    "read_paper_source",
 )
 
 ROLE_TOOLS: Dict[str, Tuple[str, ...]] = {
-    "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "fact_open", "search_arxiv_theorems"),
-    "main": ("gm_add", "gm_search", "fact_search", "fact_open", "fact_revoke", "search_arxiv_theorems"),
-    "verifier": ("search_arxiv_theorems",),
+    "worker": ("gm_add", "gm_search", "fact_submit", "fact_search", "fact_open", "search_arxiv_theorems", "read_paper_source"),
+    "main": ("gm_add", "gm_search", "fact_search", "fact_open", "fact_revoke", "search_arxiv_theorems", "read_paper_source"),
+    "verifier": ("search_arxiv_theorems", "read_paper_source"),
     "all": ALL_TOOLS,
 }
 

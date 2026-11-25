@@ -28,6 +28,13 @@ type PiContent =
 	| { type: "text"; text: string }
 	| { type: "image"; data: string; mimeType: string };
 
+type ToolCallEvent = {
+	toolName?: string;
+	input?: Record<string, unknown>;
+};
+
+type ToolCallDecision = { block: true; reason: string } | undefined;
+
 type PiApi = {
 	registerTool(tool: {
 		name: string;
@@ -42,7 +49,24 @@ type PiApi = {
 		): Promise<{ content: PiContent[]; details: unknown }>;
 	}): void;
 	on(event: "session_shutdown", handler: () => Promise<void>): void;
+	on(event: "tool_call", handler: (event: ToolCallEvent) => Promise<ToolCallDecision> | ToolCallDecision): void;
 };
+
+/**
+ * Prevent built-in `read` from decoding binary `.pdf` streams as UTF-8 garbage
+ * whenever Danus's bounded `read_paper_source` extractor is available.
+ */
+export function pdfReadGuard(event: ToolCallEvent, availableTools: ReadonlySet<string>): ToolCallDecision {
+	if (event.toolName !== "read" || !availableTools.has("read_paper_source")) return undefined;
+	const rawPath = event.input?.path;
+	if (typeof rawPath !== "string" || !/\.pdf$/i.test(rawPath.trim())) return undefined;
+	return {
+		block: true,
+		reason:
+			"Pi's built-in `read` tool decodes PDF files as raw UTF-8 binary bytes. " +
+			"Call `read_paper_source(local_path=..., query=...)` instead to extract PDF text cleanly.",
+	};
+}
 
 export type ExecutionConfig = {
 	role: DanusRole;
@@ -372,5 +396,6 @@ export default async function danusTools(pi: PiApi): Promise<void> {
 		await bridge.close();
 		throw error;
 	}
+	pi.on("tool_call", (event) => pdfReadGuard(event, new Set(bridge.toolNames())));
 	pi.on("session_shutdown", async () => bridge.close());
 }

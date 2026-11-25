@@ -17,7 +17,9 @@ only emit them.
 Unlike the audit pass, **you may have network-backed tools**. You may call:
 
 - `search_arxiv_theorems` — search by a theorem statement / title (read-only);
-  and
+- `read_paper_source` — read bounded verbatim arXiv LaTeX/HTML/PDF source or a
+  located primary paper URL (read-only; use when Matlas has no usable match or
+  when a snippet is insufficient to confirm authors/title/statement); and
 - `web_search`, only if it is present in your tool list — targeted lookups at authoritative
   bibliographic sources (arXiv abstract pages, publisher / DOI pages, zbMATH,
   DBLP, MathSciNet landing pages).

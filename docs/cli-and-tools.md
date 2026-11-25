@@ -44,7 +44,7 @@ Notes:
 The gateway is **role-gated**: what a caller can see depends on `DANUS_ROLE`. The
 main agent runs as `role=main`.
 
-**The seven-tool union** (a trailing `?` marks an optional argument; each role
+**The eight-tool union** (a trailing `?` marks an optional argument; each role
 sees only its allowed subset):
 
 | tool | args | what it does |
@@ -56,14 +56,15 @@ sees only its allowed subset):
 | `fact_open` | `fact_id, project?` | open one verified fact by id |
 | `fact_revoke` | `fact_id, reason, project?` | cascade-revoke a fact + its dependents |
 | `search_arxiv_theorems` | `query, num_results?` | semantic search over arXiv theorem statements |
+| `read_paper_source` | `arxiv_id?, url?, local_path?, query?, offset?, max_chars?` | read bounded verbatim arXiv LaTeX/HTML/PDF source, remote PDF/HTML URL, or workspace-local PDF/TeX file |
 
 **Who can see what (`danus/gateway/roles.py`):**
 
 | role | tools |
 |---|---|
-| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems` |
-| **main** | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems` (**no `fact_submit`**) |
-| **verifier** (the fact-checking verifier behind `fact_submit`) | `search_arxiv_theorems` only (read-only) |
+| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems`, `read_paper_source` |
+| **main** | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems`, `read_paper_source` (**no `fact_submit`**) |
+| **verifier** (the fact-checking verifier behind `fact_submit`) | `search_arxiv_theorems`, `read_paper_source` only (read-only) |
 
 The main agent thus **cannot write a fact** and **cannot** even see `fact_submit`;
 the verifier can write nothing. See `security-and-trust.md`.

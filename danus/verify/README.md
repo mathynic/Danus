@@ -49,8 +49,9 @@ be saved, the service withholds the verdict from the fact-submission gate and sa
 - `prechecks.py` — pure, offline-testable: vacuousness + P1/P3/P5 hard prohibitions
   (all env-toggleable, all purely additive — they can only *reject* more).
 - `launcher.py` — cold-start Pi launcher (via `danus.harness`) using JSONL mode,
-  `--no-session`, the explicit Danus extension, and only the `read` and
-  `search_arxiv_theorems` tools. It joins final assistant text blocks, recovers
+  `--no-session`, the explicit Danus extension, and only the `read`,
+  `search_arxiv_theorems`, `read_paper_source`, and `web_search` tools. It joins
+  final assistant text blocks, recovers
   the last schema-valid verdict object even when wrapped in prose or code fences,
   validates the verdict/findings invariants, and preserves the raw response in
   per-run `log.md` evidence.
@@ -92,7 +93,7 @@ clear "verify service not wired" error.
 ## Trust assumptions (security)
 
 - The verifier runs a fresh, non-session Pi invocation with the explicit Danus
-  extension and a strict tool allow-list: `read,search_arxiv_theorems`. The agent
+  extension and a strict tool allow-list: `read,search_arxiv_theorems,read_paper_source,web_search`. The agent
   home contract and skills are trusted input; do not replace them with untrusted
   content.
 - It is an **LLM judge, not a formal (Lean) checker**, with **no human in the loop

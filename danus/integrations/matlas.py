@@ -43,12 +43,22 @@ RESULT_FIELDS = ("title", "theorem", "arxiv_id", "theorem_id")
 def search(query: str, num_results: int = 10, timeout: int = _DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """Search arXiv theorem statements matching ``query`` (a math statement).
 
-    Returns ``{"query", "count", "results": [{title, theorem, arxiv_id,
-    theorem_id}, ...], "endpoint"}``. On any failure returns the same envelope
-    with ``error`` set and ``results: []`` (never raises)."""
+    Returns ``{"status", "query", "count", "results": [{title, theorem,
+    arxiv_id, theorem_id}, ...], "endpoint"}``. ``status`` distinguishes
+    completed lookups (``"ok"`` / ``"no_match"``) from operational failures
+    (``"unavailable"`` / ``"rate_limited"`` / ``"error"``). On any failure
+    returns the same envelope with ``error`` set and ``results: []`` (never
+    raises)."""
     q = (query or "").strip()
     if not q:
-        return {"query": query, "count": 0, "results": [], "endpoint": _URL, "error": "empty query"}
+        return {
+            "status": "error",
+            "query": query,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": "empty query",
+        }
     n = int(num_results) if num_results and int(num_results) > 0 else 10
     payload = json.dumps({"query": q, "task": _TASK, "num_results": n}).encode("utf-8")
     req = urllib.request.Request(
@@ -61,19 +71,71 @@ def search(query: str, num_results: int = 10, timeout: int = _DEFAULT_TIMEOUT) -
             "User-Agent": "danus/1.0 (+https://frenzymath.com)",
         },
     )
+    _fallback_hint = (
+        "Matlas lookup did not complete; this is an operational failure, not negative "
+        "proof of existence. Retry, inspect the cited paper directly with "
+        "read_paper_source(arxiv_id=... / url=...), or locate a primary URL via web_search."
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (trusted service)
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        return {"query": q, "count": 0, "results": [], "endpoint": _URL, "error": f"http {e.code}: {e.reason}"}
+        if e.code == 429:
+            status = "rate_limited"
+        elif e.code >= 500 or e.code == 403:
+            status = "unavailable"
+        else:
+            status = "error"
+        return {
+            "status": status,
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": f"http {e.code}: {e.reason}",
+            "hint": _fallback_hint,
+        }
     except urllib.error.URLError as e:
-        return {"query": q, "count": 0, "results": [], "endpoint": _URL, "error": f"network: {e.reason}"}
-    except (TimeoutError, json.JSONDecodeError, ValueError) as e:
-        return {"query": q, "count": 0, "results": [], "endpoint": _URL, "error": f"{type(e).__name__}: {e}"}
+        return {
+            "status": "unavailable",
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": f"network: {e.reason}",
+            "hint": _fallback_hint,
+        }
+    except TimeoutError as e:
+        return {
+            "status": "unavailable",
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": f"{type(e).__name__}: {e}",
+            "hint": _fallback_hint,
+        }
+    except (json.JSONDecodeError, ValueError) as e:
+        return {
+            "status": "error",
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": f"{type(e).__name__}: {e}",
+            "hint": _fallback_hint,
+        }
 
     if not isinstance(data, list):
-        return {"query": q, "count": 0, "results": [], "endpoint": _URL,
-                "error": f"theorem endpoint must return a JSON list, got {type(data).__name__}"}
+        return {
+            "status": "error",
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "error": f"theorem endpoint must return a JSON list, got {type(data).__name__}",
+            "hint": _fallback_hint,
+        }
 
     results: List[Dict[str, str]] = []
     for item in data:
@@ -85,7 +147,20 @@ def search(query: str, num_results: int = 10, timeout: int = _DEFAULT_TIMEOUT) -
             "arxiv_id": str(item.get("arxiv_id", "")),
             "theorem_id": str(item.get("theorem_id", "")),
         })
-    return {"query": q, "count": len(results), "results": results, "endpoint": _URL}
+    if not results:
+        return {
+            "status": "no_match",
+            "query": q,
+            "count": 0,
+            "results": [],
+            "endpoint": _URL,
+            "hint": (
+                "Matlas returned no matching arXiv theorem. If you know the paper's "
+                "arxiv_id or URL, call read_paper_source directly; otherwise use "
+                "web_search to locate a primary source URL and inspect it with read_paper_source."
+            ),
+        }
+    return {"status": "ok", "query": q, "count": len(results), "results": results, "endpoint": _URL}
 
 
 if __name__ == "__main__":  # smoke: python3 -m danus.integrations.matlas "your statement"

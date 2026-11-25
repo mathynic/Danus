@@ -27,7 +27,7 @@ fallback.
 
 | variable | default | applies to |
 |---|---|---|
-| `DANUS_PI_VERSION` | `1.2.0` | pinned Pi runtime installed by bootstrap |
+| `DANUS_PI_VERSION` | `1.6.1` | pinned Pi runtime installed by bootstrap |
 | `PI_CODING_AGENT_DIR` | `runtime/pi-agent` | isolated Pi auth/model state (gitignored) |
 | `DANUS_PI_MAIN_MODEL` / `_THINKING` | explicit | interactive main planner/orchestrator |
 | `DANUS_PI_HIGH_MODEL` / `_THINKING` | explicit | high-effort workers |

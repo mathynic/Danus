@@ -28,7 +28,7 @@ def test_web_search_defaults_to_codex_cli(monkeypatch):
     assert extension.endswith(".pi/extensions/web-search/index.ts")
     cmd = harness.pi_verifier_command("pi", "local/test", "low", "test")
     assert extension in cmd
-    assert cmd[cmd.index("--tools") + 1] == "read,search_arxiv_theorems,web_search"
+    assert cmd[cmd.index("--tools") + 1] == "read,search_arxiv_theorems,read_paper_source,web_search"
 
 
 @pytest.mark.parametrize("backend", ["off", "unknown"])

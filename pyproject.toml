@@ -32,13 +32,13 @@ dependencies = []
 Repository = "https://github.com/frenzymath/Danus"
 
 [project.optional-dependencies]
-gateway = ["mcp"]                                   # danus.gateway — role-gated MCP server
+gateway = ["mcp", "pdfminer.six>=20240706"]         # danus.gateway — role-gated MCP server + PDF extraction
 write-paper = ["mcp"]                                     # danus.write_paper   — write-paper MCP service
 human-summary = ["mcp"]                                   # danus.human_summary — human-summary MCP service
 verify = ["fastapi", "uvicorn", "pydantic"]         # danus.verify  — cold-start verifier HTTP service
 observability = ["fastapi", "uvicorn", "pydantic"]  # danus.observability — read-only dashboard
 strategy = ["openai", "anthropic"]                  # danus.strategy — API consult transports
-dev = ["pytest", "mcp", "fastapi", "uvicorn", "pydantic", "openai", "anthropic"]  # full test suite (all modules)
+dev = ["pytest", "mcp", "pdfminer.six>=20240706", "fastapi", "uvicorn", "pydantic", "openai", "anthropic"]  # full test suite (all modules)
 
 [tool.setuptools.packages.find]
 include = ["danus*"]

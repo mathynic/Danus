@@ -94,6 +94,20 @@ def test_verify_accept_contract():
     assert "repair_hints" in body
 
 
+def test_verify_forwards_optional_external_refs():
+    captured = {}
+
+    def fake(run_id, statement, proof, external_refs=None):
+        captured["external_refs"] = external_refs
+        return _CANNED_OK
+
+    refs = [{"key": "Ben01", "url": "https://example.org/bennett.pdf", "cited_for": "Theorem 1.1"}]
+    with _fake_run(fake):
+        resp = _client().post("/verify", json={"statement": _STMT, "proof": _PROOF, "external_refs": refs})
+    assert resp.status_code == 200
+    assert captured["external_refs"] == refs
+
+
 def test_verify_reject_verdict_still_200():
     # a "wrong" verdict is a normal 200 response (the verdict is the payload).
     canned = dict(_CANNED_OK, verdict="wrong", repair_hints="fix the gap")

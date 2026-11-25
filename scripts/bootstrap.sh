@@ -23,7 +23,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DANUS_ROOT="$(cd "$HERE/.." && pwd)"
 RT="$DANUS_ROOT/runtime"
 NODE_VERSION="${NODE_VERSION:-v22.23.2}"
-PI_VERSION="${DANUS_PI_VERSION:-1.2.0}"
+PI_VERSION="${DANUS_PI_VERSION:-1.6.1}"
 ARCH="$(uname -m)"; case "$ARCH" in x86_64) NARCH=x64;; aarch64|arm64) NARCH=arm64;; *) NARCH=x64;; esac
 mkdir -p "$RT/logs"
 log(){ printf '[bootstrap] %s\n' "$*"; }
@@ -66,7 +66,7 @@ export PATH="$NODE_DIR/bin:$PATH"
 # + imports the deps, and REBUILD it from a fresh base python if not.
 VENV="$RT/venv"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
-DEPS='from danus._mcp import FastMCP; import fastapi,uvicorn,pydantic,openai,anthropic'
+DEPS='from danus._mcp import FastMCP; import fastapi,uvicorn,pydantic,openai,anthropic,pdfminer'
 if "$VENV/bin/python" -c "$DEPS" 2>/dev/null; then
   log "venv present + healthy"
 else
@@ -74,10 +74,10 @@ else
   PYBASE="$(command -v python3)"; [ -n "$PYBASE" ] || { log "FATAL: no python3 on PATH to build the venv"; exit 1; }
   log "creating venv ($PYBASE) -> $VENV"
   "$PYBASE" -m venv "$VENV"
-  log "installing python deps (mcp/fastapi/uvicorn/pydantic/openai/anthropic)"
+  log "installing python deps (mcp/pdfminer.six/fastapi/uvicorn/pydantic/openai/anthropic)"
   $NICE "$VENV/bin/pip" install --quiet --no-cache-dir --upgrade pip >/dev/null 2>&1 || true
   $NICE "$VENV/bin/pip" install --quiet --no-cache-dir \
-    "mcp>=1.0.0" "fastapi>=0.110.0" "uvicorn>=0.30.0" "pydantic>=2.0" "openai>=2.40" \
+    "mcp>=1.0.0" "pdfminer.six>=20240706" "fastapi>=0.110.0" "uvicorn>=0.30.0" "pydantic>=2.0" "openai>=2.40" \
     "anthropic>=0.92" \
     || { log "FATAL: pip install failed"; exit 1; }
   "$VENV/bin/python" -c "$DEPS" || { log "FATAL: venv still missing deps after install"; exit 1; }

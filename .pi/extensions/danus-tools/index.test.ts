@@ -3,17 +3,18 @@ import {
 	DanusToolsBridge,
 	assertUniqueTools,
 	mapMcpContent,
+	pdfReadGuard,
 	resolveExecutionConfig,
 	type DanusRole,
 } from "./index.js";
 
 const expected: Record<DanusRole, string[]> = {
-	worker: ["fact_open", "fact_search", "fact_submit", "gm_add", "gm_search", "search_arxiv_theorems"],
-	verifier: ["search_arxiv_theorems"],
+	worker: ["fact_open", "fact_search", "fact_submit", "gm_add", "gm_search", "read_paper_source", "search_arxiv_theorems"],
+	verifier: ["read_paper_source", "search_arxiv_theorems"],
 	main: [
 		"fact_open", "fact_revoke", "fact_search", "gm_add", "gm_search", "paper_revise",
-		"paper_subgraph", "paper_verify_math", "paper_write", "reference_audit",
-		"reference_verify", "search_arxiv_theorems", "summary_write",
+		"paper_subgraph", "paper_verify_math", "paper_write", "read_paper_source",
+		"reference_audit", "reference_verify", "search_arxiv_theorems", "summary_write",
 	],
 };
 
@@ -117,5 +118,14 @@ describe("transport adapters", () => {
 			{ server: "one", tools: [tool] },
 			{ server: "two", tools: [tool] },
 		])).toThrow(/duplicate MCP tool same/);
+	});
+
+	it("blocks raw built-in read on .pdf files when read_paper_source is available", () => {
+		const tools = new Set(["read_paper_source", "search_arxiv_theorems"]);
+		const blocked = pdfReadGuard({ toolName: "read", input: { path: "downloads/paper.PDF" } }, tools);
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("read_paper_source");
+		expect(pdfReadGuard({ toolName: "read", input: { path: "downloads/paper.tex" } }, tools)).toBeUndefined();
+		expect(pdfReadGuard({ toolName: "read", input: { path: "downloads/paper.pdf" } }, new Set())).toBeUndefined();
 	});
 });

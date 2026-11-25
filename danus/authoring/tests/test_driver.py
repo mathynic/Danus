@@ -104,7 +104,7 @@ def test_networked_driver_sets_verifier_role_and_read_only_tool_surface():
     argv = observed["argv"]
     assert observed["role"] == "verifier"
     assert observed["profile"] == "author_networked_text"
-    assert argv[argv.index("--tools") + 1] == "search_arxiv_theorems,web_search"
+    assert argv[argv.index("--tools") + 1] == "search_arxiv_theorems,read_paper_source,web_search"
     assert not {"read", "write", "edit", "bash"}.intersection(
         argv[argv.index("--tools") + 1].split(","))
 

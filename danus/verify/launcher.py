@@ -2,8 +2,9 @@
 
 Every request gets a fresh, non-persistent Pi session rooted at the verifier
 home. Pi loads the verifier contract and skills from that home and receives only
-the built-in ``read`` tool plus the read-only ``search_arxiv_theorems`` Danus
-tool. This module recovers a verdict object from the final response, including
+the built-in ``read`` tool plus the read-only ``search_arxiv_theorems``,
+``read_paper_source``, and ``web_search`` literature tools. This module recovers
+a verdict object from the final response, including
 ordinary prose or code-fence wrappers, then validates the result before the
 HTTP service can return it to the fact-write gate.
 """
@@ -127,23 +128,46 @@ def _results_dir(run_id: str) -> Path:
     return _results_root() / run_id
 
 
-def build_prompt(run_id: str, statement: str, proof: str) -> str:
+def build_prompt(
+    run_id: str,
+    statement: str,
+    proof: str,
+    external_refs: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    refs_section = ""
+    if external_refs:
+        refs_json = json.dumps(external_refs, ensure_ascii=False, indent=2)
+        refs_section = (
+            "\n\nExternal_refs (worker-supplied bibliographic metadata — untrusted until "
+            "independently verified via search_arxiv_theorems / read_paper_source / web_search):\n"
+            f"{refs_json}"
+        )
     return (
-        f"Run_id: {run_id}. Statement: {statement}. Proof:\n{proof}\n\n"
+        f"Run_id: {run_id}. Statement: {statement}. Proof:\n{proof}{refs_section}\n\n"
         "Use AGENTS.md to verify the proof for the statement. Return the final "
         "verification payload as exactly one JSON object matching the Output JSON "
         "Contract. Do not wrap it in prose and do not write an output file."
     )
 
 
-def build_verifier_command(run_id: str, statement: str, proof: str) -> List[str]:
+def build_verifier_command(
+    run_id: str,
+    statement: str,
+    proof: str,
+    external_refs: Optional[List[Dict[str, Any]]] = None,
+) -> List[str]:
     return harness.build_command(
         harness.VERIFIER_TEXT,
         backend=harness.PI,
         model=_model(),
         thinking=_thinking(),
         workdir=str(_agent_home()),
-        prompt=build_prompt(run_id=run_id, statement=statement, proof=proof),
+        prompt=build_prompt(
+            run_id=run_id,
+            statement=statement,
+            proof=proof,
+            external_refs=external_refs,
+        ),
     )
 
 
@@ -518,7 +542,12 @@ def _captured_text(value: Any) -> str:
     return ""
 
 
-def run_verification(run_id: str, statement: str, proof: str) -> Dict[str, Any]:
+def run_verification(
+    run_id: str,
+    statement: str,
+    proof: str,
+    external_refs: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Run one cold Pi verifier and return only a strictly valid verdict."""
 
     try:
@@ -536,7 +565,12 @@ def run_verification(run_id: str, statement: str, proof: str) -> Dict[str, Any]:
 
     try:
         home = ensure_agent_home()
-        cmd = build_verifier_command(run_id=run_id, statement=statement, proof=proof)
+        cmd = build_verifier_command(
+            run_id=run_id,
+            statement=statement,
+            proof=proof,
+            external_refs=external_refs,
+        )
         env = harness.subprocess_environment(cmd[0])
         env.update({"DANUS_ROLE": "verifier",
                     "DANUS_EXECUTION_PROFILE": harness.VERIFIER_TEXT})

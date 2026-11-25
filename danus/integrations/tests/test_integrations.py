@@ -39,6 +39,7 @@ def _mock_urlopen(payload=None, raise_exc=None):
 
 def test_empty_query_short_circuits():
     out = matlas.search("   ")
+    assert out["status"] == "error"
     assert out["count"] == 0 and out["results"] == [] and out["error"] == "empty query"
 
 
@@ -50,21 +51,33 @@ def test_normalization_of_results():
     ]
     with _mock_urlopen(payload=payload):
         out = matlas.search("some statement", num_results=5)
+    assert out["status"] == "ok"
     assert out["count"] == 2  # the non-dict item is dropped
     r = out["results"][0]
     assert set(r) == {"title", "theorem", "arxiv_id", "theorem_id"}  # exactly the 4 fields
     assert r["arxiv_id"] == "2601.00001" and "error" not in out
 
 
+def test_empty_results_reports_no_match_status():
+    with _mock_urlopen(payload=[]):
+        out = matlas.search("obscure statement")
+    assert out["status"] == "no_match"
+    assert out["count"] == 0 and out["results"] == [] and "error" not in out
+    assert "read_paper_source" in out["hint"]
+
+
 def test_network_error_never_raises():
     with _mock_urlopen(raise_exc=urllib.error.URLError("boom")):
         out = matlas.search("x")
+    assert out["status"] == "unavailable"
     assert out["results"] == [] and out["count"] == 0 and out["error"].startswith("network:")
+    assert "operational failure" in out["hint"]
 
 
 def test_non_list_body_is_error_not_crash():
     with _mock_urlopen(payload={"not": "a list"}):
         out = matlas.search("x")
+    assert out["status"] == "error"
     assert out["results"] == [] and "error" in out
 
 
@@ -73,14 +86,21 @@ def test_http_error_yields_error_envelope():
     exc = urllib.error.HTTPError(url=matlas._URL, code=403, msg="Forbidden", hdrs=None, fp=None)
     with _mock_urlopen(raise_exc=exc):
         out = matlas.search("x")
+    assert out["status"] == "unavailable"
     assert out["results"] == [] and out["count"] == 0
     assert out["error"].startswith("http 403")
+
+    exc_429 = urllib.error.HTTPError(url=matlas._URL, code=429, msg="Too Many Requests", hdrs=None, fp=None)
+    with _mock_urlopen(raise_exc=exc_429):
+        out_429 = matlas.search("x")
+    assert out_429["status"] == "rate_limited"
 
 
 def test_timeout_yields_error_envelope():
     # matlas.py:73-74 — a socket TimeoutError -> error envelope, never raises
     with _mock_urlopen(raise_exc=TimeoutError("timed out")):
         out = matlas.search("x")
+    assert out["status"] == "unavailable"
     assert out["results"] == [] and out["error"].startswith("TimeoutError")
 
 

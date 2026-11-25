@@ -1,30 +1,39 @@
-# danus/integrations — arXiv theorem search
+# danus/integrations — arXiv theorem search & primary-source paper inspection
 
-A thin, swappable adapter over external literature search. Currently one integration:
-`matlas.py`, a stdlib-only client for **Matlas** arXiv theorem search, which returns
-verbatim, as-published arXiv theorem/lemma/definition statements (statement fidelity
-is load-bearing for math reasoning and citation checking).
+Thin, swappable read-only adapters over external literature sources:
+- `matlas.py`: stdlib-only client for **Matlas** arXiv theorem search, returning
+  verbatim, as-published arXiv theorem/lemma/definition statements with explicit
+  `status` (`ok` | `no_match` | `unavailable` | `rate_limited` | `error`).
+- `paper.py`: bounded, SSRF-guarded primary-source reader (`read_paper`) for
+  arXiv LaTeX (`e-print`) → HTML → PDF, remote PDF/HTML URLs, and workspace-local
+  `.pdf`/`.tex`/`.txt`/`.md`/`.html` files, using `pdfminer.six` (with `pdftotext`
+  fallback) and explicit PDF transcription-quality checks (`unreadable_pdf` on
+  scanned or corrupted-CMap PDFs).
 
 ```
 danus/integrations/
-  matlas.py       search(query, num_results=10, timeout=30) -> {query, count, results, endpoint[, error]}
-  __init__.py     re-exports search + RESULT_FIELDS
+  matlas.py       search(query, num_results=10, timeout=30) -> {status, query, count, results, endpoint[, error, hint]}
+  paper.py        read_paper(arxiv_id|url|local_path, query?, offset?, max_chars?) -> {status, source_kind, untrusted, text, ...}
+  __init__.py     re-exports search + RESULT_FIELDS + read_paper
   tests/test_integrations.py
 ```
 
 ## Contract
 
 - `search(...)` **never raises** — on any failure it returns the same envelope with
-  `results: []` and an `error` key (empty query, `http …`, `network: …`, bad JSON, …).
-- Each result is normalized to exactly `("title", "theorem", "arxiv_id",
+  `status` (`unavailable`/`rate_limited`/`error`), `results: []`, and an `error` key.
+- Each Matlas result is normalized to exactly `("title", "theorem", "arxiv_id",
   "theorem_id")`, all coerced to `str`.
-- Sends a real `User-Agent` (Cloudflare 403s otherwise); endpoint overridable via
-  `MATLAS_URL`.
+- `read_paper(...)` **never raises**, always marks `untrusted: True`, rejects
+  private/loopback URLs (SSRF guard) and local paths outside workspace roots, and
+  surfaces scanned/corrupted PDFs as `status="unreadable_pdf"` rather than
+  returning garbled binary or pretending the theorem does not exist.
 
 ## Exposed as
 
-The gateway wraps it as the MCP tool `search_arxiv_theorems(query, num_results)` — the
-one tool **all three** roles (worker/main/verifier) can call for literature grounding.
+The gateway wraps them as the read-only MCP tools `search_arxiv_theorems` and
+`read_paper_source` — exposed to **all three** roles (worker/main/verifier) for
+literature grounding and citation verification.
 
 ## Known limitation (cross-module)
 

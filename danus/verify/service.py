@@ -13,7 +13,7 @@ loop by default — see the verifier contract (``agents/contracts/verifier.md``)
 from __future__ import annotations
 
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ from .prechecks import run_prechecks
 class VerifyRequest(BaseModel):
     statement: str = Field(..., min_length=1)
     proof: str = Field(..., min_length=1)
+    external_refs: Optional[List[Dict[str, Any]]] = None
 
 
 app = FastAPI(title="Danus verify service", version="0.1.0")
@@ -61,4 +62,11 @@ def verify(request: VerifyRequest) -> Dict[str, Any]:
             detail=(f"Could not allocate a verifier run ID: {reason}. "
                     "Pi was not started and no verifier log is available."),
         ) from exc
+    if request.external_refs:
+        return run_verification(
+            run_id=run_id,
+            statement=request.statement,
+            proof=request.proof,
+            external_refs=request.external_refs,
+        )
     return run_verification(run_id=run_id, statement=request.statement, proof=request.proof)

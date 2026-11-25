@@ -134,10 +134,18 @@ def test_build_verifier_command_shape():
                              "--approve", "--no-extensions"]
     assert command[command.index("--model") + 1] == "local-qwen/test"
     assert command[command.index("--thinking") + 1] == "low"
-    assert command[command.index("--tools") + 1] == "read,search_arxiv_theorems,web_search"
+    assert command[command.index("--tools") + 1] == "read,search_arxiv_theorems,read_paper_source,web_search"
     assert "write" not in command[command.index("--tools") + 1].split(",")
     assert "bash" not in command[command.index("--tools") + 1].split(",")
     assert "do not write an output file" in command[-1].lower()
+
+
+def test_build_prompt_includes_external_refs_when_provided():
+    refs = [{"key": "Ben01", "arxiv": "2208.03830", "cited_for": "Theorem 1.1"}]
+    prompt = launcher.build_prompt("RID", _STMT, _PROOF, external_refs=refs)
+    assert "External_refs" in prompt
+    assert "2208.03830" in prompt and "Theorem 1.1" in prompt
+    assert "External_refs" not in launcher.build_prompt("RID", _STMT, _PROOF)
 
 
 def test_assignment_is_explicit_and_does_not_inherit_worker():

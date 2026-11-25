@@ -63,8 +63,8 @@ def test_role_table():
     # main can never fabricate a fact
     assert "fact_submit" not in tools_for("main")
     assert "fact_revoke" in tools_for("main")
-    # verifier is read-only: literature lookup ONLY
-    assert tools_for("verifier") == ["search_arxiv_theorems"]
+    # verifier is read-only: literature lookup + primary-source inspection ONLY
+    assert tools_for("verifier") == ["search_arxiv_theorems", "read_paper_source"]
     # worker is the only role that can submit a fact
     assert "fact_submit" in tools_for("worker")
     assert "fact_open" in tools_for("worker") and "fact_open" in tools_for("main")
@@ -72,6 +72,7 @@ def test_role_table():
     # all three get the read view + literature grounding
     for r in ("worker", "main", "verifier"):
         assert "search_arxiv_theorems" in tools_for(r)
+        assert "read_paper_source" in tools_for(r)
         assert "web_search" not in tools_for(r)  # separate Pi extension, not gateway MCP
     # unknown / misconfigured role fails CLOSED to the read-only verifier set
     assert tools_for("nope") == tools_for("verifier")
@@ -454,6 +455,56 @@ def test_search_arxiv_theorems_delegates(monkeypatch=None):
         assert out["results"] == [{"title": "T"}]
     finally:
         server._arxiv_search = orig
+
+
+def test_read_paper_source_delegates():
+    orig = server._read_paper
+    captured = {}
+
+    def fake(**kwargs):
+        captured.update(kwargs)
+        return {"status": "ok", "source_kind": "arxiv_tex", "untrusted": True, "text": "Theorem 1.1"}
+
+    server._read_paper = fake
+    try:
+        out = server.read_paper_source(arxiv_id="2208.03830", query="Theorem 1.1", max_chars=4000)
+        assert out["status"] == "ok" and out["text"] == "Theorem 1.1"
+        assert captured == {
+            "arxiv_id": "2208.03830",
+            "url": None,
+            "local_path": None,
+            "query": "Theorem 1.1",
+            "offset": 0,
+            "max_chars": 4000,
+        }
+    finally:
+        server._read_paper = orig
+
+
+def test_fact_submit_forwards_external_refs_to_verify():
+    captured = {}
+    orig = server._verify
+
+    def fake(statement, proof, external_refs=None):
+        captured["external_refs"] = external_refs
+        return {
+            "verdict": "correct",
+            "repair_hints": "",
+            "verification_report": {"summary": "ok", "critical_errors": [], "gaps": []},
+        }
+
+    server._verify = fake
+    try:
+        with tempfile.TemporaryDirectory() as d, _env(
+            DANUS_PROJECT_DIR=d, DANUS_AGENTS_ROOT=None, DANUS_AUTHOR="w",
+            DANUS_VERIFY_URL="http://mock", DANUS_PROBLEM_ID="P",
+        ):
+            refs = [{"key": "Ben01", "title": "Diophantine", "arxiv": "2208.03830", "cited_for": "Theorem 1.1"}]
+            res = server.fact_submit(statement="S(n)", proof="by Ben01", external_refs=refs)
+            assert res["accepted"] is True
+            assert captured["external_refs"] == refs
+    finally:
+        server._verify = orig
 
 
 def test_project_resolution_by_name_and_validation():

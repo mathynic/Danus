@@ -39,9 +39,9 @@ The role table (`danus/gateway/roles.py`):
 
 | role | tools it can see |
 |---|---|
-| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems` |
-| **main** (the orchestrator) | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems` — **no `fact_submit`** |
-| **verifier** | `search_arxiv_theorems` **only** (read-only) |
+| **worker** | `gm_add`, `gm_search`, `fact_submit`, `fact_search`, `fact_open`, `search_arxiv_theorems`, `read_paper_source` |
+| **main** (the orchestrator) | `gm_add`, `gm_search`, `fact_search`, `fact_open`, `fact_revoke`, `search_arxiv_theorems`, `read_paper_source` — **no `fact_submit`** |
+| **verifier** | `search_arxiv_theorems`, `read_paper_source` **only** (read-only) |
 
 The separately loaded Pi web-search extension adds `web_search` to research
 profiles without changing this gateway permission table. It cannot write the

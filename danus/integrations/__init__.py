@@ -8,5 +8,6 @@ provider without touching the gateway.
 from __future__ import annotations
 
 from .matlas import RESULT_FIELDS, search
+from .paper import read_paper
 
-__all__ = ["search", "RESULT_FIELDS"]
+__all__ = ["search", "RESULT_FIELDS", "read_paper"]

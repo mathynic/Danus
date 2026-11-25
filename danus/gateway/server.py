@@ -40,6 +40,7 @@ from danus._mcp import FastMCP
 from danus.core import FactGraph, GlobalMemory
 from danus.core.factgraph import serialize_fact
 from danus.core.schema import Fact, clean_external_refs, compute_fact_id
+from danus.integrations import read_paper as _read_paper
 from danus.integrations import search as _arxiv_search
 
 from .hybrid_retrieval import hybrid_fact_search, hybrid_is_enabled, log_retrieval_event
@@ -145,8 +146,12 @@ def _verification_run_id(detail: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
-def _verify(statement: str, proof: str) -> Dict[str, Any]:
-    """POST {statement, proof} to the verify service; return its JSON."""
+def _verify(
+    statement: str,
+    proof: str,
+    external_refs: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """POST {statement, proof[, external_refs]} to the verify service; return its JSON."""
     verify_url = os.environ.get("DANUS_VERIFY_URL", "")
     if not verify_url:
         raise RuntimeError("DANUS_VERIFY_URL is not set (verify service not wired yet)")
@@ -154,7 +159,10 @@ def _verify(statement: str, proof: str) -> Dict[str, Any]:
         timeout = int(os.environ.get("DANUS_VERIFY_TIMEOUT", "3600"))
     except ValueError:
         timeout = 3600
-    data = json.dumps({"statement": statement, "proof": proof}).encode("utf-8")
+    body_obj: Dict[str, Any] = {"statement": statement, "proof": proof}
+    if external_refs:
+        body_obj["external_refs"] = external_refs
+    data = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         verify_url, data=data, headers={"Content-Type": "application/json"}
     )
@@ -378,8 +386,20 @@ def fact_submit(
 
     # 1) Verify. A service/transport error has no mathematical verdict and must
     #    not be presented as a proof rejection or prompt the worker to rewrite.
+    cleaned_refs = clean_external_refs(external_refs)
     try:
-        result = _verify(statement, proof)
+        if cleaned_refs:
+            import inspect
+
+            params = inspect.signature(_verify).parameters
+            if "external_refs" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                result = _verify(statement, proof, external_refs=cleaned_refs)
+            else:
+                result = _verify(statement, proof)
+        else:
+            result = _verify(statement, proof)
     except Exception as e:
         return _verification_error_result(e, undefined)
     # A successful call that returned a non-dict body (e.g. a bare list) would make
@@ -602,11 +622,47 @@ def search_arxiv_theorems(query: str, num_results: int = 10) -> Dict[str, Any]:
     """Semantic search over arXiv theorem statements (Matlas). Returns
     **verbatim, as-published** theorem / lemma / definition statements — statement
     fidelity matters for math reasoning and citation checking. Phrase the query as
-    a *complete mathematical statement* when possible. Returns ranked results,
-    each with ``title``, the full ``theorem`` text, ``arxiv_id``, and the in-paper
-    ``theorem_id``. External HTTP, no auth; on outage returns an ``error`` and
-    empty ``results`` (retry / fall back to built-in web search)."""
+    a *complete mathematical statement* when possible. Returns ``status``
+    (``ok`` | ``no_match`` | ``unavailable`` | ``rate_limited`` | ``error``) and
+    ranked results, each with ``title``, the full ``theorem`` text, ``arxiv_id``,
+    and the in-paper ``theorem_id``. ``unavailable`` / ``rate_limited`` / ``error``
+    is an operational failure, not proof that a theorem does not exist. When
+    ``arxiv_id`` or a primary source URL is known — or when you need surrounding
+    definitions from a paper — call ``read_paper_source``."""
     return _arxiv_search(query, num_results=num_results)
+
+
+def read_paper_source(
+    arxiv_id: Optional[str] = None,
+    url: Optional[str] = None,
+    local_path: Optional[str] = None,
+    query: Optional[str] = None,
+    offset: int = 0,
+    max_chars: int = 12000,
+) -> Dict[str, Any]:
+    """Read bounded primary-source text from an arXiv paper, remote PDF/HTML URL,
+    or workspace-local paper file (``.pdf`` / ``.tex`` / ``.txt`` / ``.md`` /
+    ``.html``). Supply exactly one of ``arxiv_id``, ``url``, or ``local_path``.
+
+    For arXiv papers (by ``arxiv_id`` or arXiv URL), automatically prefers
+    verbatim LaTeX source (``e-print``), then arXiv HTML, then PDF extraction so
+    math notation and surrounding definitions stay intact. Pass ``query`` (e.g.
+    ``"Theorem 1.1"``) to jump straight to matching verbatim excerpts with
+    surrounding context, or paginate with ``offset`` and ``max_chars``.
+
+    Returns ``untrusted: true`` and ``status`` in ``ok`` | ``not_found`` |
+    ``unavailable`` | ``rate_limited`` | ``unreadable_pdf`` |
+    ``unsupported_format`` | ``error``, plus ``transcription_quality`` for PDFs.
+    ``unavailable`` / ``rate_limited`` / ``unreadable_pdf`` are operational or
+    transcription limitations, never mathematical proof that a citation is wrong."""
+    return _read_paper(
+        arxiv_id=arxiv_id,
+        url=url,
+        local_path=local_path,
+        query=query,
+        offset=offset,
+        max_chars=max_chars,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -621,6 +677,7 @@ _TOOLS = {
     "fact_open": fact_open,
     "fact_revoke": fact_revoke,
     "search_arxiv_theorems": search_arxiv_theorems,
+    "read_paper_source": read_paper_source,
 }
 
 

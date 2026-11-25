@@ -156,10 +156,12 @@ After invoking a skill:
    statement and its source identifiers in the proof step itself: `paper_id`,
    `arXiv id` if applicable, `theorem_id` if available. **And when you
    `fact_submit`, also pass that result as a structured `external_refs` entry**
-   (`key` / `authors` / `title` / `arxiv` / `year` / `cited_for`, grounded via
-   `search_arxiv_theorems`). This captures the citation on the fact itself so the
-   paper pipeline can cite it without re-deriving the bibliographic data; it is
-   metadata and does not change the `fact_id`.
+   (`key` / `authors` / `title` / `arxiv` / `url` / `doi` / `year` / `cited_for`,
+   grounded via `search_arxiv_theorems` or `read_paper_source`). This is
+   forwarded to the verifier so it can inspect the exact primary source directly,
+   and captured on the fact so the paper pipeline can cite it without
+   re-deriving the bibliographic data; it is metadata and does not change the
+   `fact_id`.
 5. Before using an external result from a paper, expand the definitions and
    concepts appearing in that statement using the surrounding context of the paper,
    and check carefully that the result is genuinely applicable in the current
@@ -290,8 +292,10 @@ to stop.** A hard open problem is not a stopping condition — do not give up.
 - MCP: `gm_add` (publish a finding), `gm_search` (BM25 recall over findings),
   `fact_submit` (glossary-check + verify + write a fact; pass `external_refs` for
   any external results the proof cites), `fact_search` (BM25 over the verified fact
-  graph), `search_arxiv_theorems` (Matlas arXiv theorem search). Local
-  memory and all reads are direct file operations — no tool.
+  graph), `search_arxiv_theorems` (Matlas arXiv theorem search),
+  `read_paper_source` (read verbatim arXiv LaTeX/HTML/PDF source, remote PDF/HTML
+  URLs, or workspace-local PDFs — use this instead of raw `read` on `.pdf`
+  files). Local memory and all non-PDF reads are direct file operations — no tool.
 - **`fact_search` before you prove.** Before attempting a subgoal, `fact_search`
   the verified fact graph: if a fact like the one you need already exists, **cite
   its `fact_id` instead of re-proving it**; and use it to find the verified facts

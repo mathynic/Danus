@@ -20,9 +20,10 @@ context. Each issue must include `location` and `issue`.
    - `summary`
    - `critical_errors`
    - `gaps`
-3. If an operational failure (tool, provider, credentials, file access, or
-   runtime) prevented completing verification, emit the operational no-verdict
-   object described below. Do not classify that failure as a proof gap or error.
+3. If an operational or transcription failure (tool, search service, network,
+   `unreadable_pdf`, provider, credentials, file access, or runtime) prevented
+   completing verification, emit the operational no-verdict object described
+   below. Do not classify that failure as a proof gap or error.
 4. Otherwise apply the strict mathematical verdict rule:
    - `correct` iff `critical_errors=[]` and `gaps=[]`.
    - otherwise `wrong`.
