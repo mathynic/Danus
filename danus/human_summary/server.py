@@ -42,7 +42,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from danus._mcp import FastMCP
 
 from danus.authoring import driver
-from danus.authoring.common import classify_outcome, resolve_project
+from danus.authoring.common import classify_outcome, extract_pi_output, resolve_project
 from danus.authoring.common import leak_findings as _scan_leaks
 from danus.core._util import utc_now
 
@@ -104,59 +104,8 @@ def _strip_code_fence(text: str) -> str:
 
 
 def _extract_pi_output(stdout: str) -> Tuple[Optional[str], Optional[str]]:
-    """Decode Pi JSONL stdout when present, validating ``stopReason == 'stop'``.
-
-    If ``stdout`` is plain text (non-JSONL, e.g. from test stubs or legacy
-    non-JSON callers), returns ``(stdout, None)`` unchanged.
-    """
-    lines = [ln for ln in stdout.splitlines() if ln.strip()]
-    if not lines:
-        return None, "Pi produced empty stdout (no report)"
-    # Detect Pi JSONL stream: first non-empty line is a JSON object with a "type" key.
-    try:
-        first = json.loads(lines[0])
-    except json.JSONDecodeError:
-        return stdout, None
-    if not isinstance(first, dict) or not isinstance(first.get("type"), str):
-        return stdout, None
-
-    final_texts: List[str] = []
-    for number, line in enumerate(lines, start=1):
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            return None, f"Pi JSONL stdout line {number} is not valid JSON"
-        if not isinstance(event, dict):
-            continue
-        etype = event.get("type")
-        if etype in ("error", "provider_error"):
-            msg = next((event.get(k) for k in ("message", "error", "errorMessage", "detail")
-                        if isinstance(event.get(k), str) and event.get(k)), "provider error")
-            return None, f"Pi emitted error event: {msg}"
-        if etype != "message_end":
-            continue
-        message = event.get("message")
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        stop_reason = message.get("stopReason")
-        if stop_reason == "toolUse":
-            continue
-        if stop_reason != "stop":
-            err_detail = next((message.get(k) for k in ("errorMessage", "error", "message")
-                               if isinstance(message.get(k), str) and message.get(k)), "")
-            suffix = f": {err_detail}" if err_detail else ""
-            return None, f"Pi report author stopped early with stopReason={stop_reason!r}{suffix}"
-        content = message.get("content")
-        if not isinstance(content, list):
-            return None, "Pi final assistant message has invalid content"
-        blocks = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
-        if not blocks or any(not isinstance(b, str) for b in blocks):
-            return None, "Pi final assistant message has no usable text blocks"
-        final_texts.append("\n".join(blocks))
-
-    if not final_texts:
-        return None, "Pi JSONL stream contained no completed assistant message"
-    return "\n".join(final_texts), None
+    """Decode Pi JSONL stdout when present, validating ``stopReason == 'stop'``."""
+    return extract_pi_output(stdout, artifact_noun="report")
 
 
 def _drive(prompt: str, *, thinking: Optional[str] = None, artifact_noun: str = "report") -> Dict[str, Any]:

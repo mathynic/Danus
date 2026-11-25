@@ -301,6 +301,7 @@ def pi_author_networked_command(
     *,
     extension: Optional[str] = None,
     web_extension: Optional[str] = None,
+    json_mode: bool = False,
 ) -> List[str]:
     """Build the isolated reference verifier with an explicit read-only surface."""
 
@@ -313,6 +314,7 @@ def pi_author_networked_command(
         tools.append("web_search")
     command = [
         binary,
+        *(["--mode", "json"] if json_mode else []),
         "--print",
         "--no-session",
         "--approve",
@@ -390,6 +392,7 @@ def build_command(
         return pi_author_networked_command(
             resolved_binary, resolved_model, resolved_thinking,
             extension=extension, web_extension=web_extension,
+            json_mode=json_mode,
         )
 
     if profile == WORKER_JSON:

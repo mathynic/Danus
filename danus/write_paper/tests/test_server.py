@@ -1310,5 +1310,126 @@ def main() -> None:
     print("ALL SERVER TESTS PASSED")
 
 
+def test_drive_json_mode_decodes_stop_and_rejects_max_tokens():
+    import json as _json
+
+    stop_stream = "\n".join([
+        _json.dumps({"type": "session", "id": "s1"}),
+        _json.dumps({"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "stop",
+            "content": [{"type": "text", "text": _GOOD_TEX}],
+        }}),
+    ]) + "\n"
+    trunc_stream = "\n".join([
+        _json.dumps({"type": "session", "id": "s2"}),
+        _json.dumps({"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "maxTokens",
+            "content": [{"type": "text", "text": "\\documentclass{amsart}\n\\begin{document}\npartial"}],
+        }}),
+    ]) + "\n"
+
+    seen_json_mode = []
+
+    def fake_agent(prompt, *, model, thinking, timeout=0, networked=False, gateway_role="verifier", json_mode=False):
+        seen_json_mode.append((networked, json_mode))
+        return subprocess.CompletedProcess(
+            args=["pi"], returncode=0,
+            stdout=stop_stream if len(seen_json_mode) == 1 else trunc_stream,
+            stderr="",
+        )
+
+    orig = server.driver.run_agent
+    server.driver.run_agent = fake_agent
+    try:
+        with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+            ok_out = server.paper_write()
+            assert ok_out["status"] == "ok", ok_out
+            bad_out = server.paper_write()
+            assert bad_out["status"] == "error", bad_out
+            assert "maxTokens" in (bad_out.get("error") or "")
+    finally:
+        server.driver.run_agent = orig
+    assert seen_json_mode == [(False, True), (False, True)]
+
+
+def test_parse_verdicts_handles_fenced_and_prose_nested_json_and_warns_on_empty():
+    fenced_nested = (
+        "Here are my verified verdicts:\n"
+        "```json\n"
+        '[{"key": "BE01", "verdict": "corrected", '
+        '"confirmed_metadata": {"authors": "Michael A. Bennett", "year": 2001}, '
+        '"source_url": "https://doi.org/10.1515/crll.2001.044", '
+        '"note": "Checked DOI", "replacement_suggestion": "Update BE01"}]\n'
+        "```\n"
+    )
+    verdicts = server._parse_verdicts(fenced_nested)
+    assert len(verdicts) == 1 and verdicts[0]["key"] == "BE01"
+    assert verdicts[0]["confirmed_metadata"]["authors"] == "Michael A. Bennett"
+
+    prose_nested = (
+        'Verified BE01 online:\n'
+        '{"key": "BE01", "verdict": "verified", '
+        '"confirmed_metadata": {"authors": "Bennett", "title": "On \\alpha^3"}, '
+        '"source_url": "https://example.org", "note": "ok", "replacement_suggestion": "keep"}\n'
+    )
+    verdicts2 = server._parse_verdicts(prose_nested)
+    assert len(verdicts2) == 1 and verdicts2[0]["key"] == "BE01"
+
+    # Unparseable prose when findings were non-empty surfaces parse_warning
+    with temp_project(with_tex=True) as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+        with _fake_codex(stdout="I looked up BE01 and it seems fine.", returncode=0):
+            out = server.reference_verify(findings="verify BE01")
+        assert out["verdicts"] == []
+        assert "parse_warning" in out
+
+
+def test_parse_paper_verdict_handles_latex_backslashes_and_nested_report():
+    latex_wrong = (
+        "Detailed review.\n"
+        '{"verdict": "wrong", '
+        '"repair_hints": "In Theorem \\ref{thm:main}, \\frac{a}{b} = \\alpha is unproved.", '
+        '"report": "Missing step in \\S 2."}'
+    )
+    v, hints = server._parse_paper_verdict(latex_wrong)
+    assert v == "wrong"
+    assert "thm:main" in hints and "frac" in hints
+
+    nested_ok = '{"verification_report": {"verdict": "correct", "repair_hints": "", "report": "Sound"}}'
+    v2, hints2 = server._parse_paper_verdict(nested_ok)
+    assert v2 == "correct" and hints2 == ""
+
+
+def test_paper_revise_surfaces_partial_patch_errors_and_preserves_summary_and_mode_on_retry():
+    with temp_project(with_tex=True) as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None):
+        log = pdir / "paper" / "REVISION_LOG.md"
+        # Attempt 1: 1 matching edit + 1 missing FIND edit, substantive summary, fails compile.
+        a1 = (
+            f"{server._PATCH_SEP}\n"
+            "<<<<<<< FIND\n\\end{document}\n=======\nBROKEN \\foo\n\\end{document}\n>>>>>>> REPLACE\n"
+            "<<<<<<< FIND\nNO_SUCH_ANCHOR_LINE\n=======\nX\n>>>>>>> REPLACE\n"
+            f"{server._REVISION_SUMMARY_SEP}\nSubstantive gap-fill proof added.\n"
+        )
+        # Attempt 2: mechanical compile-fix retry.
+        a2 = _reviser_edit(find="BROKEN \\foo\n", replace="FIXED\n", summary="removed \\foo")
+        with _fake_codex_seq([a1, a2]), _fake_compile([
+            {"ok": False, "log": "! Undefined control sequence \\foo"},
+            {"ok": True},
+        ]):
+            out = server.paper_revise(
+                verifier_feedback="Lemma 1 is unproved.",
+                add_facts=["fact_odd_recurrence"],
+                notes="close gap",
+            )
+        assert out["status"] == "ok" and out["compile_attempts"] == 2
+        # Partial patch skip is surfaced in the envelope (not silently dropped)
+        assert out["skipped_edits"] == 1
+        assert out["patch_errors"] and "NO_SUCH_ANCHOR_LINE" in out["patch_errors"][0]
+        # REVISION_LOG preserves Attempt 1's substantive summary AND the original gap-fill mode
+        log_text = log.read_text(encoding="utf-8")
+        assert "Substantive gap-fill proof added." in log_text
+        assert "removed \\foo" in log_text
+        assert "**mode:** gap-fill" in log_text
+
+
 if __name__ == "__main__":
     main()

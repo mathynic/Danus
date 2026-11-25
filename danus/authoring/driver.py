@@ -87,6 +87,7 @@ def run_agent(
             thinking=thinking,
             extension=harness.pi_extension_path(),
             web_extension=harness.pi_web_extension_path(),
+            json_mode=json_mode,
         )
     else:
         cmd = harness.build_command(

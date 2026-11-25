@@ -18,26 +18,56 @@
 # code path below.
 set -u
 
-# Engine selection: explicit TEX_ENGINE wins; otherwise auto-detect so a box with
-# only Tectonic (no TeX Live) works with no env var — pdflatex if installed, else
-# tectonic, else pdflatex (so the "not installed" error below fires clearly).
+# Engine selection: explicit TEX_ENGINE wins; otherwise auto-detect:
+#   1) pdflatex in PATH
+#   2) repo-local runtime/bin/pdflatex (e.g. WSL MiKTeX bridge, or DANUS_PDFLATEX_BIN)
+#   3) tectonic in PATH
+#   4) fallback "pdflatex" (so exit 3 fires cleanly when no engine is installed)
+_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+_RUNTIME_PDFLATEX="${DANUS_PDFLATEX_BIN:-${DANUS_ROOT:-$_REPO}/runtime/bin/pdflatex}"
+
+ENGINE_BIN=""
 if [ -n "${TEX_ENGINE:-}" ]; then
   ENGINE="$TEX_ENGINE"
+  case "$ENGINE" in
+    pdflatex)
+      if command -v pdflatex >/dev/null 2>&1; then
+        ENGINE_BIN="pdflatex"
+      elif [ -x "$_RUNTIME_PDFLATEX" ]; then
+        ENGINE_BIN="$_RUNTIME_PDFLATEX"
+      else
+        ENGINE_BIN="pdflatex"
+      fi
+      ;;
+    xelatex|lualatex|tectonic)
+      ENGINE_BIN="$ENGINE"
+      ;;
+    *)
+      if [ -x "$ENGINE" ]; then
+        ENGINE_BIN="$ENGINE"
+        ENGINE="$(basename "$ENGINE")"
+      else
+        echo "compile_verify: unsupported TEX_ENGINE '$ENGINE' — use pdflatex, xelatex, lualatex, tectonic, or an executable path" >&2
+        exit 2
+      fi
+      ;;
+  esac
 elif command -v pdflatex >/dev/null 2>&1; then
-  ENGINE="pdflatex"
+  ENGINE="pdflatex"; ENGINE_BIN="pdflatex"
+elif [ -x "$_RUNTIME_PDFLATEX" ]; then
+  ENGINE="pdflatex"; ENGINE_BIN="$_RUNTIME_PDFLATEX"
 elif command -v tectonic >/dev/null 2>&1; then
-  ENGINE="tectonic"
+  ENGINE="tectonic"; ENGINE_BIN="tectonic"
 else
-  ENGINE="pdflatex"
+  ENGINE="pdflatex"; ENGINE_BIN="pdflatex"
 fi
-case "$ENGINE" in
-  pdflatex|xelatex|lualatex|tectonic) ;;
-  *) echo "compile_verify: unsupported TEX_ENGINE '$ENGINE' — use pdflatex, xelatex, lualatex, or tectonic" >&2; exit 2;;
-esac
 
 TEX="${1:-}"
 [ -n "$TEX" ] && [ -f "$TEX" ] || { echo "compile_verify: no such .tex: '$TEX'" >&2; exit 2; }
-command -v "$ENGINE" >/dev/null 2>&1 || { echo "compile_verify: $ENGINE not installed — install a LaTeX toolchain (TeX Live or Tectonic); see the skill README" >&2; exit 3; }
+if [ ! -x "$ENGINE_BIN" ] && ! command -v "$ENGINE_BIN" >/dev/null 2>&1; then
+  echo "compile_verify: $ENGINE not installed — install a LaTeX toolchain (TeX Live or Tectonic); see the skill README" >&2
+  exit 3
+fi
 
 TEX_ABS="$(cd "$(dirname "$TEX")" && pwd)/$(basename "$TEX")"
 STEM="$(basename "${TEX%.tex}")"
@@ -51,7 +81,7 @@ cp "$TEX_ABS" "$BUILD/$STEM.tex"
 # the SAME patterns as the pdflatex gate, keeping the gate equally strict.
 if [ "$ENGINE" = "tectonic" ]; then
   OUT="$BUILD/tectonic.out"
-  ( cd "$BUILD" && tectonic --keep-logs --chatter minimal --outdir "$BUILD" "$STEM.tex" ) >"$OUT" 2>&1
+  ( cd "$BUILD" && "$ENGINE_BIN" --keep-logs --chatter minimal --outdir "$BUILD" "$STEM.tex" ) >"$OUT" 2>&1
   RC=$?
   LOG="$BUILD/$STEM.log"
   PDF="$BUILD/$STEM.pdf"
@@ -65,10 +95,13 @@ if [ "$ENGINE" = "tectonic" ]; then
   if [ -f "$LOG" ] && grep -qE 'Citation .* undefined|Reference .* undefined|There were undefined references' "$LOG"; then
     fail=1; msg="${msg:+$msg; }undefined citations/references"
   fi
+  if [ -f "$LOG" ] && grep -qE 'Label .* multiply defined|There were multiply-defined labels' "$LOG"; then
+    fail=1; msg="${msg:+$msg; }multiply-defined labels"
+  fi
   if [ $fail -ne 0 ]; then
     echo "COMPILE FAILED: $msg" >&2
     echo "--- offending output (l.NNN lines name the offending macro/token) ---" >&2
-    { grep -iE 'error:' "$OUT" 2>/dev/null; grep -nE '^!|^l\.[0-9]+|Undefined control sequence|Citation .* undefined|Reference .* undefined|undefined references' "$LOG" 2>/dev/null; } | head -40 >&2
+    { grep -iE 'error:' "$OUT" 2>/dev/null; grep -nE '^!|^l\.[0-9]+|Undefined control sequence|Citation .* undefined|Reference .* undefined|undefined references|multiply defined|multiply-defined labels' "$LOG" 2>/dev/null; } | head -40 >&2
     exit 1
   fi
   SIZE=$(stat -c%s "$PDF" 2>/dev/null || stat -f%z "$PDF" 2>/dev/null || echo '?')
@@ -78,7 +111,7 @@ if [ "$ENGINE" = "tectonic" ]; then
   exit 0
 fi
 
-run() { ( cd "$BUILD" && "$ENGINE" -interaction=nonstopmode -halt-on-error "$STEM.tex" >/dev/null 2>&1 ); }
+run() { ( cd "$BUILD" && "$ENGINE_BIN" -interaction=nonstopmode -halt-on-error "$STEM.tex" >/dev/null 2>&1 ); }
 # first pass may legitimately report undefined refs; the second resolves them
 run; RC=$?
 run; RC=$?
@@ -98,11 +131,15 @@ fi
 if [ -f "$LOG" ] && grep -nE 'Citation .* undefined|Reference .* undefined|There were undefined references' "$LOG" >/dev/null 2>&1; then
   fail=1; msg="${msg:+$msg; }undefined citations/references"
 fi
+# multiply-defined labels (duplicate \label{...} silently breaks \ref targets)
+if [ -f "$LOG" ] && grep -nE 'Label .* multiply defined|There were multiply-defined labels' "$LOG" >/dev/null 2>&1; then
+  fail=1; msg="${msg:+$msg; }multiply-defined labels"
+fi
 
 if [ $fail -ne 0 ]; then
   echo "COMPILE FAILED: $msg" >&2
   echo "--- offending log lines (l.NNN lines name the offending macro/token) ---" >&2
-  grep -nE '^!|^l\.[0-9]+|Undefined control sequence|Citation .* undefined|Reference .* undefined|undefined references|Runaway argument|Emergency stop' "$LOG" 2>/dev/null | head -40 >&2
+  grep -nE '^!|^l\.[0-9]+|Undefined control sequence|Citation .* undefined|Reference .* undefined|undefined references|multiply defined|multiply-defined labels|Runaway argument|Emergency stop' "$LOG" 2>/dev/null | head -40 >&2
   exit 1
 fi
 

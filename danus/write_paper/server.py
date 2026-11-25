@@ -28,6 +28,7 @@ Config resolution (env read at CALL time):
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -40,7 +41,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from danus._mcp import FastMCP
 
 from danus.authoring import driver
-from danus.authoring.common import classify_outcome, leak_findings, resolve_project
+from danus.authoring.common import (
+    classify_outcome,
+    extract_pi_output,
+    leak_findings,
+    resolve_project,
+    sanitize_json_escapes_and_commas,
+)
 from danus.core import FactGraph
 from danus.core._util import utc_now
 
@@ -122,34 +129,69 @@ def _attach_raw(res: Dict[str, Any], cp: Any) -> Dict[str, Any]:
     return res
 
 
-def _drive(prompt: str, effort: Optional[str] = None) -> Dict[str, Any]:
-    """Run the Pi driver once and classify the outcome honestly (see
-    ``authoring.common.classify_outcome``: ``ok`` needs a zero exit AND non-empty
-    stdout; a nonzero exit, timeout, missing binary, or empty output is not
-    ``ok``). Also attaches ``stderr_full`` + ``cmd`` for the run log (see
-    ``_attach_raw``). ``effort`` overrides the reasoning effort for this call (e.g.
-    ``"low"`` for a mechanical compile-fix retry — no reasoning needed)."""
+def _supports_json_mode(fn: Any) -> bool:
+    """True when ``fn`` (real ``driver.run_agent`` or a compatible mock) accepts
+    ``json_mode``; keeps older test stubs working without modification."""
     try:
-        cp: Any = driver.run_agent(
-            prompt, model=_model(), thinking=effort or _thinking())
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "json_mode" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _finalize_pi_res(res: Dict[str, Any], *, artifact_noun: str) -> Dict[str, Any]:
+    """Decode Pi JSONL stdout when present and reject non-'stop' completions
+    (e.g. ``maxTokens`` truncation, ``aborted``, ``error``). Plain-text output
+    from mocked stubs passes through unchanged."""
+    if res.get("status") != "ok":
+        return res
+    text, err = extract_pi_output(res.get("stdout", ""), artifact_noun=artifact_noun)
+    if err is not None:
+        res["status"] = "error"
+        res["error"] = err
+        res["stdout"] = ""
+    else:
+        res["stdout"] = text or ""
+    return res
+
+
+def _drive(prompt: str, effort: Optional[str] = None) -> Dict[str, Any]:
+    """Run the Pi driver once (in JSON mode when supported so truncation/aborts
+    are caught) and classify the outcome honestly."""
+    kwargs: Dict[str, Any] = {"model": _model(), "thinking": effort or _thinking()}
+    if _supports_json_mode(driver.run_agent):
+        kwargs["json_mode"] = True
+    try:
+        cp: Any = driver.run_agent(prompt, **kwargs)
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         cp = e
-    return _attach_raw(classify_outcome(cp, artifact_noun="artifact"), cp)
+    return _finalize_pi_res(
+        _attach_raw(classify_outcome(cp, artifact_noun="artifact"), cp),
+        artifact_noun="artifact",
+    )
 
 
 def _drive_networked(prompt: str) -> Dict[str, Any]:
-    """Like ``_drive`` but over the networked Pi profile. It explicitly loads
-    the Danus verifier bridge and optionally the configured web-search extension.
-    Used only by ``reference_verify``. Same honesty
-    classifier (a nonzero exit / empty stdout / timeout is never ``ok``); also
-    attaches ``stderr_full`` + ``cmd`` for the run log."""
+    """Like ``_drive`` but over the networked Pi profile (``reference_verify``).
+    Uses JSON mode when supported so premature stopReasons are caught honestly."""
+    kwargs: Dict[str, Any] = {
+        "model": _reference_model(),
+        "thinking": _reference_thinking(),
+        "networked": True,
+        "gateway_role": "verifier",
+    }
+    if _supports_json_mode(driver.run_agent):
+        kwargs["json_mode"] = True
     try:
-        cp: Any = driver.run_agent(
-            prompt, model=_reference_model(), thinking=_reference_thinking(),
-            networked=True, gateway_role="verifier")
+        cp: Any = driver.run_agent(prompt, **kwargs)
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         cp = e
-    return _attach_raw(classify_outcome(cp, artifact_noun="verdicts"), cp)
+    return _finalize_pi_res(
+        _attach_raw(classify_outcome(cp, artifact_noun="verdicts"), cp),
+        artifact_noun="verdicts",
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -608,7 +650,8 @@ def _paper_write_chunked(pdir: Path, resolved: List[str], source: str,
         out["leaky_tex_path"] = str(leaky_path)
         out["gaps"] = _gaps(tex)
         out["log_path"] = _write_run_log(
-            "paper_write", pdir, None, None,
+            "paper_write", pdir, None,
+            {"status": "leak", "returncode": 0, "stdout": tex, "stderr_full": ""},
             {"chunked": True, "sections": n_sections, "phase_logs": gen.get("phase_logs"),
              "chunk_chars": prompt_chars, "chunk_budget": budget,
              "leak_findings": leaks, "gaps": out["gaps"],
@@ -621,7 +664,8 @@ def _paper_write_chunked(pdir: Path, resolved: List[str], source: str,
     prov_written = _write_provenance(pdir, paper_id, provenance)
     out["provenance_path"] = prov_written
     out["log_path"] = _write_run_log(
-        "paper_write", pdir, None, None,
+        "paper_write", pdir, None,
+        {"status": "ok", "returncode": 0, "stdout": f"(stitched {len(tex)} chars across {n_sections} section(s))", "stderr_full": ""},
         {"chunked": True, "sections": n_sections, "phase_logs": gen.get("phase_logs"),
          "chunk_chars": prompt_chars, "chunk_budget": budget,
          "leak_findings": leaks, "gaps": out["gaps"], "provenance_path": prov_written,
@@ -765,19 +809,15 @@ def paper_write(project: Optional[str] = None,
     else:
         swarm_stop = {"skipped": "stop_workers=False" if not stop_workers
                       else "DANUS_KEEP_SWARM_ON_WRITE"}
-    # THRESHOLD: only chunk when the would-be single-pass writer prompt would
-    # overflow the model window. With a main-agent SELECTION (fact_ids) the estimate
-    # is the CURATED prompt, so chunking is the EXTREME fallback (fires only if even
-    # the selected subset overflows); under budget → the single-pass path, unchanged.
-    over, prompt_chars, budget = paper_chunked.should_chunk(
+    # THRESHOLD: build the single-pass writer prompt ONCE and reuse it under budget
+    # (no double assembly). Over budget → fall back to chunked generation.
+    over, prompt, prompt_chars, budget = paper_chunked.build_or_check_chunk(
         pdir, resolved, paper_id, fact_ids=fact_ids, instructions=instructions)
     if over:
         return _paper_write_chunked(pdir, resolved, source, paper_id, swarm_stop,
                                     prompt_chars, budget, fact_ids=fact_ids,
                                     instructions=instructions,
                                     fact_id_warnings=fact_id_warnings)
-    prompt = assemble.build_prompt("writer", pdir, headline=resolved, paper_id=paper_id,
-                                   fact_ids=fact_ids, instructions=instructions)
     res = _drive(prompt)
     out: Dict[str, Any] = {
         "tex_path": str(tex_path),
@@ -1007,40 +1047,59 @@ def _parse_labelled_blocks(text: str) -> List[Dict[str, Any]]:
     return records
 
 
+def _scan_json_verdicts(text: str) -> List[Dict[str, Any]]:
+    """Scan ``text`` with ``json.JSONDecoder.raw_decode`` so JSON verdict arrays
+    and nested objects (including ``confirmed_metadata: {...}``) embedded in prose
+    or code fences are decoded accurately."""
+    out: List[Dict[str, Any]] = []
+    dec = json.JSONDecoder()
+    i = 0
+    n = len(text)
+    while i < n:
+        j_obj = text.find("{", i)
+        j_arr = text.find("[", i)
+        candidates = [pos for pos in (j_obj, j_arr) if pos != -1]
+        if not candidates:
+            break
+        j = min(candidates)
+        try:
+            parsed, end = dec.raw_decode(text, j)
+        except json.JSONDecodeError:
+            i = j + 1
+            continue
+        i = end
+        items = parsed if isinstance(parsed, list) else [parsed]
+        for it in items:
+            norm = _norm_verdict(it)
+            if norm is not None:
+                out.append(norm)
+    return out
+
+
 def _parse_verdicts(text: str) -> List[Dict[str, Any]]:
     """Parse the verifier's stdout into a list of well-formed verdict objects.
 
-    Tolerant by design. **JSON first:** try the whole stdout as JSON (array or
-    single object), then scan for individual balanced ``{...}`` spans embedded in
-    prose. **Labelled blocks second:** if JSON yields nothing, parse the YAML-ish
-    ``field: value`` blocks a real codex emits (``_parse_labelled_blocks``). Either
-    way a block is kept only if it carries a ``key`` + a ``verdict`` in
-    ``_VALID_VERDICTS``. Returns ``[]`` when nothing parses (an empty / junk run —
-    the caller treats that as a non-promotion, so the ledger is not touched)."""
-    out: List[Dict[str, Any]] = []
+    Tolerant by design:
+      1. Balanced JSON scan (handling whole-stdout JSON, fenced ```` ```json ````
+         blocks, prose-wrapped arrays, and nested ``confirmed_metadata`` objects).
+      2. Lossless LaTeX-backslash / trailing-comma JSON repair fallback.
+      3. Labelled YAML-ish ``field: value`` blocks (``_parse_labelled_blocks``).
+    """
     stripped = text.strip()
-    try:
-        whole = json.loads(stripped)
-        items = whole if isinstance(whole, list) else [whole]
-        for it in items:
-            n = _norm_verdict(it)
-            if n is not None:
-                out.append(n)
+    if not stripped:
+        return []
+    unfenced = _strip_code_fence(stripped).strip()
+    for candidate in (unfenced, stripped):
+        out = _scan_json_verdicts(candidate)
         if out:
             return out
-    except (json.JSONDecodeError, ValueError):
-        pass
-    for m in _JSON_OBJ_RE.finditer(stripped):
-        try:
-            obj = json.loads(m.group(0))
-        except (json.JSONDecodeError, ValueError):
-            continue
-        n = _norm_verdict(obj)
-        if n is not None:
-            out.append(n)
-    if out:
-        return out
+    repaired = sanitize_json_escapes_and_commas(unfenced)
+    if repaired != unfenced:
+        out = _scan_json_verdicts(repaired)
+        if out:
+            return out
     # No JSON verdicts — fall back to the labelled-block (YAML-ish) form.
+    out = []
     for block in _parse_labelled_blocks(stripped):
         n = _norm_verdict(block)
         if n is not None:
@@ -1205,13 +1264,21 @@ def reference_verify(project: Optional[str] = None,
     out["verdicts"] = verdicts
     if verdicts:
         _apply_ledger_verdicts(ledger_path, verdicts)
+    elif findings and findings.strip():
+        low = res["stdout"].lower()
+        if not any(tok in low for tok in ("no flagged", "zero entries", "no references", "nothing to verify")):
+            out["parse_warning"] = (
+                "reference_verify received non-empty auditor findings but parsed 0 verdict "
+                "objects; inspect log_path before treating the bibliography as checked"
+            )
     applied_keys = [v["key"] for v in verdicts
                     if v.get("verdict") in ("verified", "corrected")
                     and (v.get("source_url") or "").strip()]
     out["log_path"] = _write_run_log(
         "reference_verify", pdir, prompt, res,
         {"status": res["status"], "verdicts_count": len(verdicts),
-         "applied_keys": applied_keys},
+         "applied_keys": applied_keys,
+         **({"parse_warning": out["parse_warning"]} if "parse_warning" in out else {})},
         envelope=out, paper_id=paper_id)
     return out
 
@@ -1392,11 +1459,14 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
     cur_compile_log = compile_log
     last_tex: Optional[str] = None
     last_summary: Optional[str] = None
+    attempt1_summary: Optional[str] = None
     last_log = ""
     attempts = 0
     prompt: Optional[str] = None
     res: Dict[str, Any] = {}
     compile_outcomes: List[str] = []
+    all_patch_errors: List[str] = []
+    attempt_notes: List[str] = []
 
     for attempts in range(1, max_attempts + 1):
         if attempts == 1:
@@ -1424,7 +1494,8 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
                 "paper_revise", pdir, prompt, res,
                 {"mode/trigger": mode_trigger, "split": "n/a (non-ok codex)",
                  "leak_findings": [], "compile": "not run", "compile_attempts": 0,
-                 "compile_outcomes": compile_outcomes}, envelope=out, paper_id=paper_id)
+                 "compile_outcomes": compile_outcomes, "attempt_notes": attempt_notes},
+                envelope=out, paper_id=paper_id)
             return out
 
         # PATCH: the reviser emits find/replace edits; the tool applies them to the
@@ -1434,15 +1505,29 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
         patch_text, summary = _split_reviser_patch(_strip_code_fence(res["stdout"]))
         patch_base = base_tex if last_tex is None else last_tex
         tex, applied, patch_errors = _apply_reviser_patch(patch_base, patch_text)
-        last_tex, last_summary = tex, summary
+        last_tex = tex
+        if attempts == 1:
+            attempt1_summary = summary
+            last_summary = summary
+        else:
+            if attempt1_summary and summary:
+                last_summary = f"{attempt1_summary}\n\n(Compile-fix retry {attempts}: {summary})"
+            elif attempt1_summary:
+                last_summary = attempt1_summary
+            else:
+                last_summary = summary
+        if patch_errors:
+            all_patch_errors.extend(f"attempt {attempts}: {e}" for e in patch_errors)
         split_state = (f"patch: {applied} edit(s) applied"
                        + (f", {len(patch_errors)} skipped" if patch_errors else ""))
+        attempt_notes.append(f"attempt {attempts}: {split_state}")
         if applied == 0:
             out["status"] = "no_edits_applied"
             out["error"] = ("the reviser's patch applied no edits (no FIND matched the "
                             "paper, or no patch emitted); main.tex unchanged. "
                             + ("; ".join(patch_errors[:5]) if patch_errors else ""))
             out["patch_errors"] = patch_errors
+            out["skipped_edits"] = len(patch_errors)
             out["compile"] = "not run"
             out["compile_attempts"] = attempts - 1
             out["log_path"] = _write_run_log(
@@ -1450,7 +1535,8 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
                 {"mode/trigger": mode_trigger, "split": split_state,
                  "patch_errors": patch_errors, "compile": "not run",
                  "compile_attempts": attempts - 1,
-                 "compile_outcomes": compile_outcomes}, envelope=out, paper_id=paper_id)
+                 "compile_outcomes": compile_outcomes, "attempt_notes": attempt_notes},
+                envelope=out, paper_id=paper_id)
             return out
 
         # DEGENERATE-SHRINK GUARD: a real revision never collapses the paper. If the
@@ -1471,7 +1557,8 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
                 {"mode/trigger": mode_trigger, "split": split_state,
                  "degenerate_shrink": f"{len(tex)} < 0.6*{orig_tex_len}",
                  "compile": "not run", "compile_attempts": attempts - 1,
-                 "compile_outcomes": compile_outcomes}, envelope=out, paper_id=paper_id)
+                 "compile_outcomes": compile_outcomes, "attempt_notes": attempt_notes},
+                envelope=out, paper_id=paper_id)
             return out
 
         leaks = leak_findings(tex, _LEAK_PATTERNS)
@@ -1493,7 +1580,8 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
                 {"mode/trigger": mode_trigger, "split": split_state,
                  "leak_findings": leaks, "compile": "not run",
                  "compile_attempts": attempts - 1,
-                 "compile_outcomes": compile_outcomes}, envelope=out, paper_id=paper_id)
+                 "compile_outcomes": compile_outcomes, "attempt_notes": attempt_notes},
+                envelope=out, paper_id=paper_id)
             return out
 
         check = _compile_check(tex)
@@ -1502,33 +1590,45 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
             # Cannot gate what we cannot run — write once, honest note, no loop.
             compile_outcomes.append("skipped: no engine")
             tex_path.write_text(tex, encoding="utf-8")
-            _append_revision_log(log_path, compile_log=cur_compile_log, notes=notes,
+            _append_revision_log(log_path, compile_log=compile_log, notes=notes,
                                  citation_fixes=citation_fixes,
-                                 summary=summary, compile_status="skipped: no engine")
+                                 summary=last_summary, compile_status="skipped: no engine",
+                                 mode_override=_mode)
             out["status"] = "ok"
             out["compile"] = "skipped: no engine"
             out["compile_attempts"] = 0
+            if all_patch_errors:
+                out["patch_errors"] = all_patch_errors
+                out["skipped_edits"] = len(all_patch_errors)
             out["log_path"] = _write_run_log(
                 "paper_revise", pdir, prompt, res,
                 {"mode/trigger": mode_trigger, "split": split_state,
+                 "patch_errors": all_patch_errors,
                  "leak_findings": [], "compile": "skipped: no engine",
-                 "compile_attempts": 0, "compile_outcomes": compile_outcomes},
+                 "compile_attempts": 0, "compile_outcomes": compile_outcomes,
+                 "attempt_notes": attempt_notes},
                 envelope=out, paper_id=paper_id)
             return out
         if check["ok"]:
             compile_outcomes.append("ok")
             tex_path.write_text(tex, encoding="utf-8")
-            _append_revision_log(log_path, compile_log=cur_compile_log, notes=notes,
+            _append_revision_log(log_path, compile_log=compile_log, notes=notes,
                                  citation_fixes=citation_fixes,
-                                 summary=summary, compile_status="ok")
+                                 summary=last_summary, compile_status="ok",
+                                 mode_override=_mode)
             out["status"] = "ok"
             out["compile"] = "ok"
             out["compile_attempts"] = attempts
+            if all_patch_errors:
+                out["patch_errors"] = all_patch_errors
+                out["skipped_edits"] = len(all_patch_errors)
             out["log_path"] = _write_run_log(
                 "paper_revise", pdir, prompt, res,
                 {"mode/trigger": mode_trigger, "split": split_state,
+                 "patch_errors": all_patch_errors,
                  "leak_findings": [], "compile": "ok", "compile_attempts": attempts,
-                 "compile_outcomes": compile_outcomes}, envelope=out, paper_id=paper_id)
+                 "compile_outcomes": compile_outcomes, "attempt_notes": attempt_notes},
+                envelope=out, paper_id=paper_id)
             return out
         # compile failed — RE-drive with the failing log tail (carry notes/fixes).
         compile_outcomes.append("failed")
@@ -1558,14 +1658,17 @@ def paper_revise(project: Optional[str] = None, compile_log: Optional[str] = Non
 def _append_revision_log(log_path: Path, *, compile_log: Optional[str],
                          notes: Optional[str], citation_fixes: Optional[str] = None,
                          summary: Optional[str] = None,
-                         compile_status: str = "ok") -> None:
+                         compile_status: str = "ok",
+                         mode_override: Optional[str] = None) -> None:
     """Append one reviser round entry to REVISION_LOG.md. The entry BODY is the
     reviser's ACTUAL round summary (the ``%%%REVISION_SUMMARY%%%`` section the tool
     split out) — not a boilerplate stub. When ``summary`` is None (the reviser
     emitted no summary section) the body records the degradation honestly rather
     than fabricating one. A timestamp + trigger/mode + compile-status header is
     always written by the tool."""
-    if compile_log:
+    if mode_override:
+        mode = mode_override
+    elif compile_log:
         mode = "compile-fix"
     elif notes or citation_fixes:
         mode = "targeted-notes"
@@ -1601,34 +1704,69 @@ def _append_revision_log(log_path: Path, *, compile_log: Optional[str],
 # paper_verify_math — whole-paper math verification gate                      #
 # --------------------------------------------------------------------------- #
 
-def _parse_paper_verdict(stdout: str) -> Tuple[Optional[str], str]:
-    """Parse the THIRD verifier's (paper math verifier) output: the LAST JSON object
-    that carries a ``verdict`` of ``correct``/``wrong`` (the prompt tells it to end
-    with exactly that object). Returns ``(verdict, repair_hints)`` — ``verdict`` is
-    the normalized lowercase string or ``None`` when none parses; ``repair_hints`` is
-    the object's hints (empty on ``correct``, else hints or the report). Uses a
-    balanced JSON scan (``raw_decode`` from each ``{``) so repair-hint text containing
-    braces (LaTeX) does not break parsing."""
+def _extract_paper_verdict_fields(obj: Any) -> Optional[Tuple[str, str]]:
+    """Extract ``(verdict, hints)`` from a top-level verdict dict or a nested
+    ``verification_report`` wrapper. Rejects conflicting nested/top verdicts."""
+    if not isinstance(obj, dict):
+        return None
+    top_v = str(obj.get("verdict", "")).strip().strip("`*_ .:;").lower()
+    nested = obj.get("verification_report")
+    nested_v = ""
+    if isinstance(nested, dict):
+        nested_v = str(nested.get("verdict", "")).strip().strip("`*_ .:;").lower()
+    if top_v in ("correct", "wrong") and nested_v in ("correct", "wrong") and top_v != nested_v:
+        return None
+    if top_v in ("correct", "wrong"):
+        verdict = top_v
+        source = obj
+    elif nested_v in ("correct", "wrong") and isinstance(nested, dict):
+        verdict = nested_v
+        source = nested
+    else:
+        return None
+    hints_raw = (
+        source.get("repair_hints")
+        or obj.get("repair_hints")
+        or source.get("report")
+        or obj.get("report")
+        or ""
+    )
+    hints = "" if verdict == "correct" else str(hints_raw)
+    return verdict, hints
+
+
+def _scan_paper_verdict(text: str) -> Tuple[Optional[str], str]:
     dec = json.JSONDecoder()
-    best: Optional[Dict[str, Any]] = None
+    best: Optional[Tuple[str, str]] = None
     i = 0
     while True:
-        j = stdout.find("{", i)
+        j = text.find("{", i)
         if j == -1:
             break
         try:
-            obj, end = dec.raw_decode(stdout, j)
+            obj, end = dec.raw_decode(text, j)
         except json.JSONDecodeError:
             i = j + 1
             continue
         i = end
-        if isinstance(obj, dict) and str(obj.get("verdict", "")).strip().lower() in ("correct", "wrong"):
-            best = obj
-    if best is None:
-        return None, ""
-    verdict = str(best.get("verdict")).strip().lower()
-    hints = "" if verdict == "correct" else str(best.get("repair_hints") or best.get("report") or "")
-    return verdict, hints
+        extracted = _extract_paper_verdict_fields(obj)
+        if extracted is not None:
+            best = extracted
+    return best if best is not None else (None, "")
+
+
+def _parse_paper_verdict(stdout: str) -> Tuple[Optional[str], str]:
+    """Parse the THIRD verifier's (paper math verifier) output: the LAST JSON object
+    that carries a ``verdict`` of ``correct``/``wrong`` (top-level or nested under
+    ``verification_report``). Falls back to lossless LaTeX-backslash / trailing-comma
+    JSON repair when strict decoding finds no verdict."""
+    verdict, hints = _scan_paper_verdict(stdout)
+    if verdict is not None:
+        return verdict, hints
+    repaired = sanitize_json_escapes_and_commas(stdout)
+    if repaired != stdout:
+        return _scan_paper_verdict(repaired)
+    return None, ""
 
 
 def paper_verify_math(project: Optional[str] = None,

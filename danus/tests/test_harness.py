@@ -169,3 +169,18 @@ def test_codex_module_is_a_compatibility_shim():
     assert codex.effort is harness.resolve_thinking
     assert codex.subprocess_env is harness.subprocess_environment
     assert codex.exec_cmd is harness.codex_exec_command
+
+
+def test_pi_author_networked_json_mode():
+    cmd = harness.build_command(
+        harness.AUTHOR_NETWORKED_TEXT,
+        backend=harness.PI,
+        binary="/usr/local/bin/pi",
+        model="openai/gpt-5.4",
+        thinking="high",
+        extension="/tmp/danus-tools.ts",
+        web_extension="/tmp/web-search.ts",
+        json_mode=True,
+    )
+    assert cmd[:3] == ["/usr/local/bin/pi", "--mode", "json"]
+    assert "read_paper_source" in cmd[cmd.index("--tools") + 1]

@@ -184,15 +184,15 @@ def utc() -> str:
 
 
 def whole_doc_budget() -> int:
-    """Char budget for a SINGLE whole-paper verify call. Default ~700000 chars
-    (~175K tokens, comfortably under a large verifier context). A prompt over this
-    is recorded ``too_large`` — the main agent decomposes the paper by results
-    into self-contained parts and drives them itself (see the write-paper skill);
-    the tool never splits. Env override: ``DANUS_PAPER_VERIFY_WHOLE_DOC_CAP``
-    (non-positive / unparseable → default)."""
+    """Char budget for a SINGLE whole-paper verify call. Default ~450000 chars
+    (~140K-180K LaTeX tokens, comfortably under a 200K+ verifier context). A
+    prompt over this is recorded ``too_large`` — the main agent decomposes the
+    paper by results into self-contained parts and drives them itself (see the
+    write-paper skill); the tool never splits. Env override:
+    ``DANUS_PAPER_VERIFY_WHOLE_DOC_CAP`` (non-positive / unparseable → default)."""
     raw = os.environ.get("DANUS_PAPER_VERIFY_WHOLE_DOC_CAP", "")
     try:
         n = int(raw)
     except (TypeError, ValueError):
-        return 700000
-    return n if n > 0 else 700000
+        return 450000
+    return n if n > 0 else 450000

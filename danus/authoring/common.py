@@ -16,6 +16,7 @@ No network or model call occurs here; every function is pure/testable.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -164,3 +165,146 @@ def leak_findings(text: str, patterns: Sequence[Tuple[str, str]], max_per_patter
                 if len(seen) >= max_per_pattern:
                     break
     return hits
+
+
+# --------------------------------------------------------------------------- #
+# Pi JSONL output decoder + lossless JSON repair (shared by authoring tools)  #
+# --------------------------------------------------------------------------- #
+
+def extract_pi_output(
+    stdout: str,
+    *,
+    artifact_noun: str = "artifact",
+) -> Tuple[Optional[str], Optional[str]]:
+    """Decode Pi JSONL stdout when present, validating ``stopReason == 'stop'``.
+
+    If ``stdout`` is plain text (non-JSONL, e.g. from test stubs or legacy
+    non-JSON callers), returns ``(stdout, None)`` unchanged so mocks remain
+    backward-compatible while real ``--mode json`` Pi runs catch truncated
+    ``maxTokens`` / ``length`` / ``aborted`` / ``error`` completions honestly.
+    """
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None, f"Pi produced empty stdout (no {artifact_noun})"
+    try:
+        first = json.loads(lines[0])
+    except json.JSONDecodeError:
+        return stdout, None
+    if not isinstance(first, dict) or not isinstance(first.get("type"), str):
+        return stdout, None
+
+    final_texts: List[str] = []
+    for number, line in enumerate(lines, start=1):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return None, f"Pi JSONL stdout line {number} is not valid JSON"
+        if not isinstance(event, dict):
+            continue
+        etype = event.get("type")
+        if etype in ("error", "provider_error"):
+            msg = next(
+                (event.get(k) for k in ("message", "error", "errorMessage", "detail")
+                 if isinstance(event.get(k), str) and event.get(k)),
+                "provider error",
+            )
+            return None, f"Pi emitted error event: {msg}"
+        if etype != "message_end":
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        stop_reason = message.get("stopReason")
+        if stop_reason == "toolUse":
+            continue
+        if stop_reason != "stop":
+            err_detail = next(
+                (message.get(k) for k in ("errorMessage", "error", "message")
+                 if isinstance(message.get(k), str) and message.get(k)),
+                "",
+            )
+            suffix = f": {err_detail}" if err_detail else ""
+            return None, f"Pi stopped early with stopReason={stop_reason!r}{suffix}"
+        content = message.get("content")
+        if not isinstance(content, list):
+            return None, "Pi final assistant message has invalid content"
+        blocks = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if not blocks or any(not isinstance(b, str) for b in blocks):
+            return None, "Pi final assistant message has no usable text blocks"
+        final_texts.append("\n".join(blocks))
+
+    if not final_texts:
+        return None, "Pi JSONL stream contained no completed assistant message"
+    return "\n".join(final_texts), None
+
+
+def sanitize_json_escapes_and_commas(text: str) -> str:
+    """Lossless fallback fixer for unescaped LaTeX backslashes and trailing commas
+    in JSON strings. Only invoked when strict ``json.JSONDecoder`` fails."""
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    in_string = False
+    valid_escapes = frozenset(('"', "\\", "/", "b", "f", "n", "r", "t"))
+    hex_chars = frozenset("0123456789abcdefABCDEF")
+
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == '"':
+                in_string = False
+                out.append(ch)
+                i += 1
+            elif ch == "\\":
+                if i + 1 >= n:
+                    out.append("\\\\")
+                    i += 1
+                else:
+                    nxt = text[i + 1]
+                    if nxt in ("b", "f", "r") and i + 2 < n and text[i + 2].isalpha():
+                        # In LaTeX-bearing JSON strings, \frac, \ref, \beta, \begin, \forall,
+                        # \rho are LaTeX control sequences, not JSON control chars (\b/\f/\r).
+                        out.append("\\\\")
+                        out.append(nxt)
+                        i += 2
+                    elif nxt in valid_escapes:
+                        out.append("\\")
+                        out.append(nxt)
+                        i += 2
+                    elif nxt == "u" and i + 5 < n and all(c in hex_chars for c in text[i + 2 : i + 6]):
+                        out.append(text[i : i + 6])
+                        i += 6
+                    else:
+                        out.append("\\\\")
+                        out.append(nxt)
+                        i += 2
+            elif ch == "\n":
+                out.append("\\n")
+                i += 1
+            elif ch == "\r":
+                out.append("\\r")
+                i += 1
+            elif ch == "\t":
+                out.append("\\t")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+                i += 1
+            elif ch == ",":
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j < n and text[j] in "}]":
+                    i += 1
+                    continue
+                out.append(ch)
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)

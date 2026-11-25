@@ -251,10 +251,10 @@ shape on its own line):
 ### 1. Seed the reference ledger
 
 ```bash
-python3 .../write-paper/driver/seed_ledger.py <project_dir> --headline <headline_fact_ids> --out <project>/paper/REFERENCE_LEDGER.md
+"$DANUS_PY" .agents/skills/write-paper/driver/seed_ledger.py <project_dir> --headline <headline_fact_ids> --out <project>/paper/REFERENCE_LEDGER.md
 # multiple papers: add --paper <paper_id> to scope the closure to that paper's
 # recorded target and (with no --out) write the ledger into its own workspace:
-python3 .../write-paper/driver/seed_ledger.py <project_dir> --paper <paper_id>
+"$DANUS_PY" .agents/skills/write-paper/driver/seed_ledger.py <project_dir> --paper <paper_id>
 ```
 
 This aggregates the `external_refs` of the **target-closure facts** into
@@ -292,7 +292,7 @@ Trigger rule (all offline; the distiller only PROPOSES, never auto-applies):
 A tiny helper compares mtimes so the check stays clean:
 
 ```bash
-bash .../write-paper/driver/anchors_stale.sh <skill_dir>   # rc 0 = stale (distil), rc 1 = fresh/empty (skip)
+bash .agents/skills/write-paper/driver/anchors_stale.sh <skill_dir>   # rc 0 = stale (distil), rc 1 = fresh/empty (skip)
 ```
 
 **Why operator-gated, never auto-applied:** the distiller edits the guide that
@@ -353,9 +353,10 @@ paper_write(project=<project>, headline=[<target fact ids>], paper_id=<paper_id|
             fact_ids=[<the load-bearing subset you selected>], instructions="<sectioning / emphasis>")
 ```
 
-- `fact_ids` — the subset from `paper_subgraph` to PRESENT in full. The tool embeds
-  only these (statement + proof) plus their **direct-predecessor statements** as
-  `\ref`/`\cite` context (the granular lemmas are cited, not reproduced) — so a
+- `fact_ids` — the subset from `paper_subgraph` to PRESENT in full. In single-pass
+  mode the tool embeds ONLY these (`SELECTED_FACTS`, statement + proof) plus
+  `PUBLISHED_CITATIONS` (the closure's published `external_refs` map so standard
+  results are cited rather than re-proved, with no dangling unproved lemmas) — so a
   curated paper fits ONE pass. **Omit `fact_ids` ONLY when the closure is
   single-digit** (< 10 facts); on any larger closure omitting it (⇒ whole-closure
   embedding ⇒ chunked fallback ⇒ bloat) is the mistake the BINDING RULE above forbids.
@@ -426,7 +427,7 @@ gate is stage 3.
 **Auto-chunking — the extreme fallback.** Curation (`fact_ids`) is the primary
 answer to a large closure: a well-chosen subset writes in one pass. But if even the
 prompt you assembled is still over budget (`DANUS_PAPER_WRITE_CHUNK_CHARS`, default
-~800000 chars ≈ ~200K tokens) — a huge selection, or `fact_ids` omitted on a giant
+450000 chars ≈ ~140K–180K LaTeX tokens) — a huge selection, or `fact_ids` omitted on a giant
 closure — `paper_write` falls back automatically to **chunked** generation: a
 **planning pass** (one Pi call on the STATEMENTS ONLY of the set being written →
 the fixed preamble + front matter + a section plan assigning every fact + the
@@ -544,8 +545,9 @@ it. Instead, YOU author the paper as a **tree of curated single-pass writes**:
      first-wins on duplicate keys; DROP/replace keys the verified ledger marks
      rejected/unverified (a mechanical stitch happily keeps bad keys — check the
      ledger).
-   - **The compile gate does NOT catch multiply-defined labels** — after
-     namespacing, grep for duplicate `\label{...}` yourself.
+   - **Multiply-defined labels fail the compile gate** (`compile_verify.sh` checks
+     `multiply defined` / `multiply-defined labels`), so namespace every chapter's
+     `\label`/`\ref` before compiling.
    - **Chapter residue:** each chapter body still carries its own disclosure
      remark / `\note` annotations; the merged paper has N copies. Strip the
      duplicates at stitch time or queue them for the reviser — decide, don't
@@ -570,11 +572,12 @@ it. Instead, YOU author the paper as a **tree of curated single-pass writes**:
 ### 3. Compile-verify (hard gate)
 
 ```bash
-bash .../write-paper/driver/compile_verify.sh <project>/paper/main.tex
+bash .agents/skills/write-paper/driver/compile_verify.sh <project>/paper/main.tex
 ```
 
-Runs the LaTeX engine (default `pdflatex`; `xelatex`/`lualatex`/`tectonic` via
-`TEX_ENGINE`); fails on any LaTeX error or any undefined citation/reference. With
+Runs the LaTeX engine (auto-detected: `pdflatex` in `PATH`, then repo-local
+`runtime/bin/pdflatex`, else `tectonic`; override via `TEX_ENGINE`) and fails on
+any LaTeX error, undefined citation/reference, or multiply-defined label. With
 no TeX Live installed, `TEX_ENGINE=tectonic` (after `bash scripts/install-tex.sh`)
 is the zero-dependency engine.
 **Do not proceed past a failed compile** — feed the offending log lines back to a
@@ -626,18 +629,20 @@ verifier (online, checks) → reviser (edits)`, symmetric to the proving chain
 `REFERENCE_LEDGER.md` + the auditor's `findings` — and **no fact graph, style, or
 structure**) and drives a Pi over the **networked** path:
 an explicit tool allow-list with no filesystem or shell tools + the Danus gateway at
-`DANUS_ROLE=verifier` (exposing only `search_arxiv_theorems`, minimum privilege) +
-the configured `web_search` extension. Matlas is always first; web
-search is only a fallback without a usable match. Search returns snippets,
-not full pages; insufficient evidence remains `unverifiable`. The Pi still runs in an empty cwd, so it cannot
-touch the project tree; its only outward reach is the gateway's read-only tool +
-web.
+`DANUS_ROLE=verifier` (exposing `search_arxiv_theorems` and `read_paper_source`,
+minimum privilege) + the configured `web_search` extension. Matlas is always first;
+`read_paper_source` reads bounded verbatim arXiv/primary-source excerpts when Matlas
+snippets are insufficient; `web_search` is only a fallback without a usable match
+(snippets only — `web_search` does not fetch/open pages; insufficient evidence remains
+`unverifiable`). The Pi still runs in an empty cwd, so it cannot touch the project
+tree; its only outward reach is the gateway's read-only tools + web.
 
 Per flagged entry it does: `search_arxiv_theorems(statement/title)` → best
-`arxiv_id` → open `https://arxiv.org/abs/<id>` for the authoritative
-authors/title/year + journal-ref, confirming it is the **same** paper (not merely
-"a similar theorem exists"); non-arXiv references (textbooks / old journals) →
-targeted web search at an authoritative source (publisher / DOI / zbMATH / DBLP).
+`arxiv_id` → `read_paper_source` (or targeted `web_search` at authoritative
+metadata pages) for the authoritative authors/title/year + journal-ref, confirming
+it is the **same** paper (not merely "a similar theorem exists"); non-arXiv
+references (textbooks / old journals) → targeted `web_search` / `read_paper_source`
+at an authoritative source (publisher / DOI / zbMATH / DBLP).
 It emits one verdict object per entry (`verified` / `corrected` / `rejected` /
 `unverifiable` / `retarget-internal`) plus a one-line replacement suggestion for
 the reviser, **writes the confirmed metadata back into `REFERENCE_LEDGER.md`**
@@ -972,7 +977,7 @@ theorem/paragraph, what is broken). For each finding:
 
 **On `too_large` — YOU decompose; the tool never chunks.** `too_large` means the
 assembled verifier input (role prompt + `REFERENCE_LEDGER` + the whole `main.tex`
-body) exceeds `DANUS_PAPER_VERIFY_WHOLE_DOC_CAP` (default ~700K chars ≈ 175K
+body) exceeds `DANUS_PAPER_VERIFY_WHOLE_DOC_CAP` (default 450K chars ≈ 140K–180K LaTeX
 tokens): one Pi call cannot hold the paper. The tool records the blocker
 honestly and does **not** split — decomposition is a judgment call, so it is
 yours:

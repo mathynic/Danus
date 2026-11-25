@@ -166,10 +166,38 @@ _EXEMPLAR_FIELD_RE = re.compile(r"^\s*structural_exemplar\s*:\s*(.*?)\s*$", re.I
 # markdown out of the list even if the operator wrote prose on the same line.
 _FACT_ID_RE = re.compile(r"fact_[A-Za-z0-9_]+")
 # TARGET.md ids can be either a readable ``fact_`` slug OR a bare content-addressed
-# hex id (what ``FactGraph.add`` returns, e.g. ``1a131721f439cade``). The reader is
-# forgiving because ``danus finalize`` already validated the ids against the graph
-# before writing; this just drops prose/labels.
-_TARGET_ID_RE = re.compile(r"fact_[A-Za-z0-9_]+|\b[0-9a-f]{8,}\b")
+# hex id (what ``FactGraph.add`` returns, e.g. ``1a131721f439cade``). Require at
+# least one hex letter a-f for 8-15 char tokens (or exact 16 digits) so 8-digit
+# dates like ``20261012`` written in prose are never mistaken for fact ids.
+_TARGET_ID_RE = re.compile(r"fact_[A-Za-z0-9_]+|\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{8,}\b|\b[0-9]{16}\b")
+
+# Inline body-prose scrubbers: keep [source_fact: <fid>] and predecessors (DAG)
+# strictly in the structured block header (for provenance + cross-refs) while
+# neutralizing stray pipeline ids / machinery tokens inside the mathematical prose
+# so the writer/reviser does not echo them into main.tex and trip _LEAK_PATTERNS.
+_PROSE_HEX_ID_RE = re.compile(r"(?i)(?:\bfact\s+)?`?(?<![0-9a-f])(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}(?![0-9a-f])`?")
+_PROSE_LABELED_DEC_ID_RE = re.compile(
+    r"(?i)\b(?:fact(?:_id|\s+id)?|hash(?:\s+prefix)?)\s*[:=#]?\s*[\"'`]?[0-9]{16}[\"'`]?\b"
+)
+_PROSE_FACT_SLUG_RE = re.compile(r"(?i)\bfact_[a-z0-9_]+\b")
+_PROSE_MACHINERY_SCRUBS = (
+    (re.compile(r"(?im)^(\s*)author:"), r"\1attribution:"),
+    (re.compile(r"(?i)\bmaster_guidance\b"), "strategic plan"),
+    (re.compile(r"(?i)\bfact_submit\b"), "verification step"),
+)
+
+
+def scrub_math_prose(text: str) -> str:
+    """Scrub inline pipeline ids and machinery terms from a fact's prose body
+    while preserving all mathematics and bare 16-digit decimal constants."""
+    if not text:
+        return ""
+    out = _PROSE_LABELED_DEC_ID_RE.sub("an earlier result", text)
+    out = _PROSE_HEX_ID_RE.sub("an earlier result", out)
+    out = _PROSE_FACT_SLUG_RE.sub("an earlier result", out)
+    for pat, repl in _PROSE_MACHINERY_SCRUBS:
+        out = pat.sub(repl, out)
+    return out
 
 
 def _read_brief(project_dir: Path, paper_id: Optional[str] = None) -> str:
@@ -386,7 +414,7 @@ def _fact_block(fg: FactGraph, fid: str) -> str:
     preds = parse_frontmatter(raw)["predecessors"]  # type: ignore[index]
     pred_line = ", ".join(preds) if preds else "(none)"
     header = f"[source_fact: {fid}]\npredecessors (DAG): {pred_line}\n"
-    return header + "\n" + _body_sections(raw)
+    return header + "\n" + scrub_math_prose(_body_sections(raw))
 
 
 def _statement_block(fg: FactGraph, fid: str) -> str:
@@ -402,7 +430,7 @@ def _statement_block(fg: FactGraph, fid: str) -> str:
     preds = parse_frontmatter(raw)["predecessors"]  # type: ignore[index]
     pred_line = ", ".join(preds) if preds else "(none)"
     header = f"[source_fact: {fid}]\npredecessors (DAG): {pred_line}\n"
-    stmt = statement_of(raw).strip()
+    stmt = scrub_math_prose(statement_of(raw).strip())
     return header + "\n## statement\n" + (stmt if stmt else "(empty statement)") + "\n"
 
 
@@ -710,10 +738,11 @@ def build_writer_prompt(
     Fact content — two modes:
       * ``fact_ids is None`` (legacy): the whole target CLOSURE in full (see
         ``fact_graph_content``), byte-for-byte unchanged from before.
-      * ``fact_ids`` given (the main agent's SELECTION): only the selected facts in
-        FULL (``SELECTED_FACTS``) plus their direct-predecessor STATEMENTS
-        (``REFERENCED_FACTS`` — ``\\ref``/``\\cite`` context, never re-proved). This
-        is how a curated subset stays within one context window.
+      * ``fact_ids`` given (the main agent's SELECTION): ONLY the selected facts in
+        FULL (``SELECTED_FACTS``) plus ``PUBLISHED_CITATIONS`` (the closure's
+        published ``external_refs`` map) so the paper stays self-contained modulo
+        citations without dangling unproved lemmas. This is how a curated subset
+        stays within one context window.
 
     ``instructions`` — the main agent's editorial direction (sectioning, emphasis,
     what to foreground), embedded as an authoritative ``MAIN_AGENT_INSTRUCTIONS``

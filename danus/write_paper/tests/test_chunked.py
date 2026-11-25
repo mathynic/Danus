@@ -404,6 +404,42 @@ def test_paper_write_chunked_section_empty_stdout_is_honest():
         assert not (pdir / "paper" / "main.tex").exists()
 
 
+def test_split_oversized_sections_preserves_order_and_coverage():
+    with temp_project() as pdir:
+        sections = [
+            {"title": "Introduction", "label": "sec:intro", "fact_ids": []},
+            {"title": "Additional results", "label": "sec:additional", "fact_ids": list(_CLOSURE)},
+        ]
+        # Tiny explicit cap forces splitting the 3-fact section into 3 single-fact parts.
+        split_secs, notes = paper_chunked.split_oversized_sections(pdir, sections, max_section_chars=1)
+        assert notes and "split oversized section" in notes[0]
+        assert len(split_secs) == 4  # intro + 3 parts
+        paper_chunked.check_coverage(split_secs, _CLOSURE)
+        assigned = [f for s in split_secs for f in s["fact_ids"]]
+        assert assigned == _CLOSURE
+
+
+def test_build_or_check_chunk_avoids_double_assembly():
+    from danus.write_paper.tests.test_server import _fake_codex, _GOOD_TEX
+    orig_build = assemble.build_writer_prompt
+    calls = {"n": 0}
+
+    def counting_build(*args, **kwargs):
+        calls["n"] += 1
+        return orig_build(*args, **kwargs)
+
+    assemble.build_writer_prompt = counting_build
+    try:
+        with temp_project() as pdir, env(DANUS_PROJECT_DIR=str(pdir), DANUS_AGENTS_ROOT=None,
+                                         DANUS_PAPER_WRITE_CHUNK_CHARS=None), \
+                _fake_codex(stdout=_GOOD_TEX, returncode=0):
+            out = server.paper_write()
+            assert out["status"] == "ok"
+    finally:
+        assemble.build_writer_prompt = orig_build
+    assert calls["n"] == 1, f"expected single prompt assembly, got {calls['n']}"
+
+
 # --------------------------------------------------------------------------- #
 # standalone runner                                                             #
 # --------------------------------------------------------------------------- #

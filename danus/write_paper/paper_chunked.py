@@ -60,10 +60,12 @@ _SEP_BIBLIOGRAPHY = "%%%BIBLIOGRAPHY%%%"
 # cycle and to keep this module self-describing.
 _SEP_PROVENANCE = "%%%PROVENANCE%%%"
 
-# Default char budget for the single-pass writer prompt before we chunk. ~800000
-# chars ≈ ~200K tokens, leaving output room under a ~272K window. Env-overridable
-# (read at call time) so tests can force chunking on a small stub project.
-_DEFAULT_CHUNK_CHARS = 800000
+# Default char budget for the single-pass writer prompt before we chunk. ~450000
+# chars (~140K-180K LaTeX tokens, since dense TeX math tokenizes at ~2.5-3.2
+# chars/token), leaving generous output headroom under a 200K+ window.
+# Env-overridable (read at call time) so tests can force chunking on a small stub.
+_DEFAULT_CHUNK_CHARS = 450000
+_DEFAULT_SECTION_CHARS = 300000
 
 # A wrapping ```` ```lang ```` fence a model sometimes wraps output in — stripped
 # per-section (and off the planner blocks) so it never corrupts the stitch. Mirrors
@@ -100,28 +102,54 @@ def chunk_char_budget() -> int:
     return n if n > 0 else _DEFAULT_CHUNK_CHARS
 
 
+def section_char_budget() -> int:
+    """Per-section full-fact char cap during chunked Phase-2 generation.
+    ``DANUS_PAPER_WRITE_SECTION_CHARS`` wins when set; otherwise scales from
+    ``chunk_char_budget()`` (when >= 50,000) or defaults to ``_DEFAULT_SECTION_CHARS``
+    so tiny test budgets like ``DANUS_PAPER_WRITE_CHUNK_CHARS=100`` do not shatter
+    small test fixtures."""
+    raw = os.environ.get("DANUS_PAPER_WRITE_SECTION_CHARS", "")
+    try:
+        n = int(raw)
+        if n > 0:
+            return n
+    except (TypeError, ValueError):
+        pass
+    cb = chunk_char_budget()
+    if cb >= 50_000:
+        return max(30_000, int(cb * 0.65))
+    return _DEFAULT_SECTION_CHARS
+
+
+def build_or_check_chunk(
+    project_dir: Path,
+    headline: Optional[List[str]],
+    paper_id: Optional[str],
+    fact_ids: Optional[List[str]] = None,
+    instructions: Optional[str] = None,
+) -> Tuple[bool, str, int, int]:
+    """Build the single-pass writer prompt ONCE and compare its length to the
+    chunk budget. Returns ``(over_budget, prompt, prompt_chars, budget)`` so
+    ``server.paper_write`` reuses ``prompt`` directly under budget instead of
+    assembling it twice."""
+    prompt = assemble.build_writer_prompt(
+        Path(project_dir), headline=headline, paper_id=paper_id,
+        fact_ids=fact_ids, instructions=instructions)
+    budget = chunk_char_budget()
+    n = len(prompt)
+    return (n > budget, prompt, n, budget)
+
+
 def should_chunk(project_dir: Path, headline: Optional[List[str]],
                  paper_id: Optional[str],
                  fact_ids: Optional[List[str]] = None,
                  instructions: Optional[str] = None) -> Tuple[bool, int, int]:
     """Decide whether ``paper_write`` must chunk, by ESTIMATING the size of the
     would-be single-pass writer prompt (its char length) and comparing to the
-    budget. Returns ``(over_budget, prompt_chars, budget)``.
-
-    Back-compat is paramount: UNDER budget → the caller uses the EXISTING
-    single-pass path completely unchanged (so existing tests + small papers are
-    byte-for-byte identical). The estimate IS the real single-pass prompt
-    (``build_writer_prompt`` — SELECTION-AWARE: it reflects ``fact_ids`` /
-    ``instructions`` exactly), so there is no drift between the estimate and what
-    would be sent. With a main-agent selection the estimate is the CURATED prompt, so
-    chunking only fires when even the selected subset overflows (the extreme
-    fallback)."""
-    prompt = assemble.build_writer_prompt(
-        Path(project_dir), headline=headline, paper_id=paper_id,
-        fact_ids=fact_ids, instructions=instructions)
-    budget = chunk_char_budget()
-    n = len(prompt)
-    return (n > budget, n, budget)
+    budget. Returns ``(over_budget, prompt_chars, budget)``."""
+    over, _prompt, n, budget = build_or_check_chunk(
+        project_dir, headline, paper_id, fact_ids=fact_ids, instructions=instructions)
+    return (over, n, budget)
 
 
 # --------------------------------------------------------------------------- #
@@ -254,6 +282,62 @@ def normalize_coverage(sections: List[Dict[str, Any]],
         repaired.append({"title": "Additional results", "label": lbl, "fact_ids": missing})
         log.append(f"swept {len(missing)} unassigned closure fact(s) into '{lbl}'")
     return repaired, log
+
+
+def split_oversized_sections(
+    project_dir: Path,
+    sections: List[Dict[str, Any]],
+    max_section_chars: Optional[int] = None,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Deterministically split any section with >1 fact whose combined full-body
+    fact characters exceed ``max_section_chars`` into numbered sub-sections so
+    neither a planner dump nor ``normalize_coverage``'s ``sec:additional`` sweep
+    can overflow a single Phase-2 section call. Preserves exact fact order and
+    100% coverage."""
+    cap = max_section_chars if max_section_chars and max_section_chars > 0 else section_char_budget()
+    fg = assemble.FactGraph(Path(project_dir))
+    used_labels = {s["label"] for s in sections}
+    out: List[Dict[str, Any]] = []
+    notes: List[str] = []
+    for sec in sections:
+        fids = sec["fact_ids"]
+        if len(fids) <= 1:
+            out.append(sec)
+            continue
+        sizes = [len(assemble._fact_block(fg, fid)) + 2 for fid in fids]
+        if sum(sizes) <= cap:
+            out.append(sec)
+            continue
+        chunks: List[List[str]] = []
+        cur: List[str] = []
+        used = 0
+        for fid, sz in zip(fids, sizes):
+            if cur and used + sz > cap:
+                chunks.append(cur)
+                cur = []
+                used = 0
+            cur.append(fid)
+            used += sz
+        if cur:
+            chunks.append(cur)
+        if len(chunks) <= 1:
+            out.append(sec)
+            continue
+        for idx, chunk in enumerate(chunks, start=1):
+            if idx == 1:
+                lbl = sec["label"]
+                title = sec["title"]
+            else:
+                k = idx
+                lbl = f"{sec['label']}-p{k}"
+                while lbl in used_labels:
+                    k += 1
+                    lbl = f"{sec['label']}-p{k}"
+                used_labels.add(lbl)
+                title = f"{sec['title']} (Part {idx})"
+            out.append({"title": title, "label": lbl, "fact_ids": chunk})
+        notes.append(f"split oversized section '{sec['label']}' ({len(fids)} facts) into {len(chunks)} parts")
+    return out, notes
 
 
 def check_coverage(sections: List[Dict[str, Any]], closure_ids: List[str]) -> None:
@@ -396,7 +480,8 @@ def generate(
         # a real planner duplicates or drops a few facts; normalize so every fact is
         # covered exactly once and the paper still presents them all (self-contained).
         sections, cov_log = normalize_coverage(sections, coverage_ids)
-        phase_logs.append({"phase": "coverage", "repairs": cov_log})
+        sections, split_log = split_oversized_sections(project_dir, sections)
+        phase_logs.append({"phase": "coverage", "repairs": cov_log + split_log})
     except ChunkError as e:
         return {"ok": False, "phase": e.phase, "error": str(e),
                 "phase_logs": phase_logs, "res": plan_res, "prompt": plan_prompt}

@@ -357,6 +357,40 @@ def test_missing_required_file_raises():
             pass
 
 
+def test_prose_scrubbing_preserves_headers_and_decimal_math_and_target_id_ignores_dates():
+    from danus.core import FactGraph
+
+    with temp_project() as pdir:
+        fg = FactGraph(pdir)
+        f1 = fg.add(
+            problem_id="P", author="worker_high",
+            statement="For all n >= 1, 16*phi(S) = 6992962672132096 and pi ~ 3.1415926535897932.",
+            proof=(
+                "By fact deadbeef12345678 and fact_legacy_slug, following master_guidance "
+                "via fact_submit (fact_id: 1234567890123456), we obtain 6992962672132096."
+            ),
+        )
+        block = assemble.full_bodies_for(pdir, [f1])
+        # Structured header keeps [source_fact: <fid>] for provenance, while prose body is scrubbed
+        assert f"[source_fact: {f1}]" in block
+        body_only = block.split("## statement", 1)[1]
+        assert "deadbeef12345678" not in body_only
+        assert "fact_legacy_slug" not in body_only
+        assert "master_guidance" not in body_only
+        assert "fact_submit" not in body_only
+        assert "1234567890123456" not in body_only
+        assert "6992962672132096" in body_only
+        assert "3.1415926535897932" in body_only
+
+        # 8-digit dates written as prose on headline_fact_ids: must NOT be harvested as fact ids
+        brief = pdir / "paper" / "PROJECT_BRIEF.md"
+        brief.write_text(
+            f"# Brief\nheadline_fact_ids: {f1} (updated 20261012)\n",
+            encoding="utf-8",
+        )
+        assert assemble.brief_headline_fact_ids(pdir) == [f1]
+
+
 def main() -> None:
     test_writer_embeds_everything_verbatim()
     print("  [ok] writer embeds AGENTS.md + role + style + structure + brief + ledger + facts (verbatim)")
