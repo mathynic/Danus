@@ -297,6 +297,37 @@ def test_run_prechecks_defensive_exception_is_no_match(monkeypatch):
     assert prechecks.run_prechecks(_GOOD_STATEMENT, _GOOD_PROOF) is None
 
 
+def test_call_time_env_toggles_and_thresholds():
+    with _env(VERIFY_REJECT_VAGUE_GESTURES="0"):
+        assert prechecks.check_vague_gestures(_P5_TRIGGERS[0]) is None
+    with _env(VERIFY_MIN_STATEMENT_CHARS="2"):
+        assert prechecks.is_vacuous_statement("xy")[0] is False
+
+
+def test_bare_16_digit_decimal_constant_does_not_falsely_exempt_p3_or_p5():
+    # 6992962672132096 is a bare decimal math constant, NOT a 16-hex fact_id citation.
+    p3_dec = (
+        "Assume the verified post-W_q reductions have narrowed the residual; "
+        "we compute 16*phi(S) = 6992962672132096."
+    )
+    assert prechecks.check_unproven_conditional_premises(p3_dec) is not None
+    p5_dec = (
+        "As it is well known that the bound holds for N = 6992962672132096, we conclude."
+    )
+    assert prechecks.check_vague_gestures(p5_dec) is not None
+
+
+def test_p6_rejects_non_self_contained_statement_openers():
+    bad1 = "Under the hypotheses of fact deadbeef12345678, we have p > 7."
+    bad2 = "Under the standard reduction hypotheses, every solution satisfies q > 3p^2."
+    out1 = prechecks.run_prechecks(bad1, _GOOD_PROOF)
+    assert out1 is not None and out1[0] == 400 and "[P6 on statement]" in out1[1]
+    out2 = prechecks.run_prechecks(bad2, _GOOD_PROOF)
+    assert out2 is not None and out2[0] == 400 and "[P6 on statement]" in out2[1]
+    with _env(VERIFY_REJECT_NON_SELF_CONTAINED="0"):
+        assert prechecks.run_prechecks(bad1, _GOOD_PROOF) is None
+
+
 def main() -> None:
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     # monkeypatch-dependent test is pytest-only; run the rest standalone.

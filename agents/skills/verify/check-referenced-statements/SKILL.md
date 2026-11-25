@@ -30,7 +30,7 @@ For each cited external theorem/lemma/definition:
 9. If searches and primary-source inspection complete cleanly without operational or PDF-transcription failures and the reference still remains unsubstantiated, emit a `gap`. Emit a `critical_error` only when the inspected primary source shows that the citation is wrong:
    - location: where the citation is used,
    - issue: referenced theorem appears non-existent or incorrectly cited.
-10. When a step cites an internal `fact_id` (16 hex characters) rather than an external paper, apply the verifier contract's P3-supplement **chain check** (`agents/contracts/verifier.md`): read the cited fact from the project fact graph and, if its own statement carries an unproven conditional premise, record the inherited defect as a `critical_error`. Read and apply the wording from the contract; do not fork it here.
+10. When a step cites an internal `fact_id` (16 hex characters) rather than an external paper, apply the verifier contract's P3-supplement **chain check** (`AGENTS.md` in the verifier home): inspect the cited fact (from `Cited_facts_context` in the prompt or via `read` on its exact absolute path) and, if its own statement carries an unproven conditional premise, record the inherited defect as a `critical_error`. Read and apply the wording from the contract; do not fork it here.
 11. Keep each reference check in context for the synthesis step (you persist nothing —
    the verifier is stateless).
 

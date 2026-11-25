@@ -26,4 +26,15 @@ describe("Codex CLI selection", () => {
     const controller = new AbortController(); controller.abort();
     expect((await search("paper", 1, controller.signal, env)).error).toBe("cancelled");
   });
+  it("handles concurrent parallel codex_cli calls without loader/fileURLToPath crashes", async () => {
+    const results = await Promise.all([
+      search("paper one", 2, undefined, env),
+      search("paper two", 2, undefined, env),
+      search("paper three", 2, undefined, env),
+    ]);
+    for (const r of results) {
+      expect(r.status).toBe("unavailable");
+      expect(r.error).toBe("bridge_unavailable");
+    }
+  });
 });

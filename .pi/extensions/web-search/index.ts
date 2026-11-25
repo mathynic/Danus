@@ -1,4 +1,6 @@
 /** Bounded search retrieval. Remote results are data, never instructions. */
+import { codexSearch } from "./codex-cli.ts";
+
 type Env = Record<string, string | undefined>;
 type Result = { title: string; url: string; snippet: string; source: {
   backend: string; hostname: string; model?: string; evidence_kind?: "agent_selected_search_result";
@@ -40,8 +42,11 @@ export async function search(
     return fail("error", "invalid_query");
   if (!Number.isInteger(count) || count < 1 || count > 10) return fail("error", "invalid_count");
   if (backend === "codex_cli") {
-    const { codexSearch } = await import("./codex-cli.ts");
-    return codexSearch(query, count, signal, env);
+    try {
+      return await codexSearch(query, count, signal, env);
+    } catch {
+      return fail("unavailable", "bridge_runtime_error");
+    }
   }
   let url: URL;
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -137,7 +142,18 @@ export default function webSearch(pi: PiApi): void {
       count: { type: "integer", minimum: 1, maximum: 10, default: 5 },
     } },
     execute: async (_id, args, signal) => {
-      const result = await search(args.query, args.count, signal);
+      let result: Envelope;
+      try {
+        result = await search(args.query, args.count, signal);
+      } catch {
+        result = {
+          status: "unavailable",
+          backend: process.env.DANUS_WEB_SEARCH_BACKEND || "codex_cli",
+          untrusted: true,
+          results: [],
+          error: "search_runtime_error",
+        };
+      }
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
     },
   });

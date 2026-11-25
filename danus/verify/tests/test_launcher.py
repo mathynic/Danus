@@ -625,6 +625,94 @@ def test_ensure_agent_home_rejects_wrong_contract_link():
                 launcher.ensure_agent_home()
 
 
+def test_build_prompt_uses_absolute_paths_and_inlines_cited_facts():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        facts_dir = root / "demo" / "fact_graph" / "facts"
+        facts_dir.mkdir(parents=True)
+        known_fid = "deadbeef12345678"
+        missing_fid = "abcdef0123456789"
+        (facts_dir / f"{known_fid}.md").write_text(
+            "---\nfact_id: deadbeef12345678\n---\n\n## statement\nFor all $n \\ge 1$, $S(n) = n^2$.\n\n## proof\nInduction.\n",
+            encoding="utf-8",
+        )
+        with _env(DANUS_AGENTS_ROOT=str(root)):
+            prompt = launcher.build_prompt(
+                run_id="R1",
+                statement="Main theorem.",
+                proof=f"By fact {known_fid} and missing fact {missing_fid}, the claim holds.",
+                project="demo",
+            )
+        assert str(facts_dir.resolve()) in prompt
+        assert str((launcher._REPO_ROOT / "danus" / "core" / "glossary_global.json").resolve()) in prompt
+        assert "Cited_facts_context" in prompt
+        assert "$S(n) = n^2$" in prompt
+        assert f"`{missing_fid}`: NOT FOUND" in prompt
+
+
+def test_pi_auto_recovered_error_then_stop_succeeds():
+    # Mirrors real Pi auto-retry runs where an earlier assistant turn stopped with
+    # stopReason='error' and a later assistant turn succeeded with stopReason='stop'.
+    stream = "\n".join([
+        json.dumps({"type": "message_end", "message": {
+            "role": "assistant", "content": [], "stopReason": "error",
+            "errorMessage": "Stream ended without finish_reason",
+        }}),
+        json.dumps({"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "stop",
+            "content": [{"type": "text", "text": json.dumps(_VALID_CORRECT)}],
+        }}),
+    ]) + "\n"
+    parsed = launcher.parse_pi_verification(stream)
+    assert parsed["verdict"] == "correct"
+
+
+def test_latex_backslash_control_chars_preserved_in_json_repair():
+    raw_json = (
+        '{"verification_report": {"summary": "Gap in \\ref{lem:1}", '
+        '"critical_errors": [{"location": "Lemma 1", '
+        '"issue": "Need \\frac{a}{b} = \\beta + \\alpha"}], "gaps": []}, '
+        '"verdict": "wrong", "repair_hints": "Prove \\frac{a}{b} = \\beta."}'
+    )
+    stream = json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "stop",
+        "content": [{"type": "text", "text": raw_json}],
+    }}) + "\n"
+    parsed = launcher.parse_pi_verification(stream)
+    assert parsed["verdict"] == "wrong"
+    assert "\\frac{a}{b}" in parsed["repair_hints"]
+    assert "\\beta" in parsed["repair_hints"]
+    assert "\\ref{lem:1}" in parsed["verification_report"]["summary"]
+
+
+def test_transient_nonzero_exit_retries_and_succeeds():
+    # Attempt 1 exits 1 with transient overload stderr; Attempt 2 succeeds cleanly.
+    with tempfile.TemporaryDirectory() as tmp:
+        counter = Path(tmp) / "count.txt"
+        body = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"p = Path({str(counter)!r})\n"
+            "n = int(p.read_text()) if p.exists() else 0\n"
+            "p.write_text(str(n + 1))\n"
+            "if n == 0:\n"
+            "    sys.stderr.write('Our servers are currently overloaded. Please try again later.\\n')\n"
+            "    sys.exit(1)\n"
+            f"print({json.dumps(_event_json(_VALID_CORRECT))})\n"
+        )
+        with _service(body), _env(DANUS_VERIFY_RETRIES="1"):
+            out = _run()
+        assert out["verdict"] == "correct"
+        assert counter.read_text() == "2"
+
+
+def test_write_log_allows_none_duration():
+    with tempfile.TemporaryDirectory() as tmp:
+        lp = Path(tmp) / "log.md"
+        launcher._write_log(lp, ["pi"], "2026-01-01T00:00:00Z", "out", "err", duration_seconds=None)
+        assert "duration_seconds: \n" in lp.read_text(encoding="utf-8")
+
+
 def main() -> None:
     raise SystemExit("run this module with pytest")
 

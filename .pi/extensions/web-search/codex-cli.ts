@@ -1,13 +1,30 @@
 import { spawn, execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import type { Envelope } from "./index.js";
+import path from "node:path";
+import * as nodeUrl from "node:url";
+import type { Envelope } from "./index.ts";
+
+function resolveBridgeScriptPath(): string {
+  // Resolve safely across ESM (Node/vitest) and CJS-transpiled extension loaders (Pi/jiti),
+  // where `node:url` named vs default exports or `import.meta.url` can differ.
+  const maybeFileURLToPath =
+    typeof nodeUrl?.fileURLToPath === "function"
+      ? nodeUrl.fileURLToPath
+      : (nodeUrl as unknown as { default?: { fileURLToPath?: (u: string | URL) => string } })?.default?.fileURLToPath;
+  if (typeof maybeFileURLToPath === "function" && typeof import.meta?.url === "string" && import.meta.url) {
+    return maybeFileURLToPath(new URL("../../../scripts/codex_web_search.py", import.meta.url));
+  }
+  const cjsDir = typeof __dirname === "string" ? __dirname : process.cwd();
+  return path.resolve(cjsDir, "../../../scripts/codex_web_search.py");
+}
+
+const DEFAULT_BRIDGE_SCRIPT = resolveBridgeScriptPath();
 
 type Env = Record<string, string | undefined>;
 export async function codexSearch(query: string, count: number, signal: AbortSignal | undefined, env: Env): Promise<Envelope> {
   const failure = (error: string): Envelope => ({ status: "unavailable", backend: "codex_cli", untrusted: true, results: [], error });
   if (signal?.aborted) return failure("cancelled");
   const python = env.DANUS_CODEX_SEARCH_PYTHON || env.DANUS_PY || (process.platform === "win32" ? "python" : "python3");
-  let script = fileURLToPath(new URL("../../../scripts/codex_web_search.py", import.meta.url));
+  let script = DEFAULT_BRIDGE_SCRIPT;
   // WSL can invoke the installed Windows CLI via native Python. Convert only
   // our fixed helper path, never model-supplied data or a shell command string.
   if (process.platform !== "win32" && python.toLowerCase().endsWith(".exe")) {

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	DanusToolsBridge,
+	REPO_ROOT,
 	assertUniqueTools,
 	mapMcpContent,
 	pdfReadGuard,
 	resolveExecutionConfig,
+	verifierReadGuard,
 	type DanusRole,
 } from "./index.js";
 
@@ -127,5 +129,47 @@ describe("transport adapters", () => {
 		expect(blocked?.reason).toContain("read_paper_source");
 		expect(pdfReadGuard({ toolName: "read", input: { path: "downloads/paper.tex" } }, tools)).toBeUndefined();
 		expect(pdfReadGuard({ toolName: "read", input: { path: "downloads/paper.pdf" } }, new Set())).toBeUndefined();
+	});
+
+	it("scopes verifier read to fact graph, global glossary, and verify skills while blocking sensitive files", () => {
+		const agentHome = `${REPO_ROOT}/danus/verify/agent`;
+		// Allowed verification reads
+		expect(verifierReadGuard(
+			{ toolName: "read", input: { path: `${REPO_ROOT}/runtime/projects/demo/fact_graph/facts/abcd1234abcd1234.md` } },
+			"verifier", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
+		expect(verifierReadGuard(
+			{ toolName: "read", input: { path: `${REPO_ROOT}/danus/core/glossary_global.json` } },
+			"verifier", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
+		expect(verifierReadGuard(
+			{ toolName: "read", input: { path: "AGENTS.md" } },
+			"verifier", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
+		expect(verifierReadGuard(
+			{ toolName: "read", input: { path: `${REPO_ROOT}/agents/skills/verify/verify-sequential-statements/SKILL.md` } },
+			"verifier", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
+
+		// Blocked sensitive & out-of-scope reads
+		for (const forbidden of [
+			`${REPO_ROOT}/OPERATOR.md`,
+			`${REPO_ROOT}/config/danus.env`,
+			`${REPO_ROOT}/runtime/pi-agent/auth.json`,
+			`${REPO_ROOT}/ARCHITECTURE.md`,
+			`${REPO_ROOT}/danus/verify/server.py`,
+		]) {
+			const res = verifierReadGuard(
+				{ toolName: "read", input: { path: forbidden } },
+				"verifier", REPO_ROOT, {}, agentHome,
+			);
+			expect(res?.block, forbidden).toBe(true);
+		}
+
+		// Non-verifier roles are untouched by verifierReadGuard
+		expect(verifierReadGuard(
+			{ toolName: "read", input: { path: `${REPO_ROOT}/OPERATOR.md` } },
+			"main", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
 	});
 });

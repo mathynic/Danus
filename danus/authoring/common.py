@@ -194,6 +194,8 @@ def extract_pi_output(
         return stdout, None
 
     final_texts: List[str] = []
+    last_stop_error: Optional[str] = None
+    last_provider_error: Optional[str] = None
     for number, line in enumerate(lines, start=1):
         try:
             event = json.loads(line)
@@ -208,7 +210,8 @@ def extract_pi_output(
                  if isinstance(event.get(k), str) and event.get(k)),
                 "provider error",
             )
-            return None, f"Pi emitted error event: {msg}"
+            last_provider_error = f"Pi emitted error event: {msg}"
+            continue
         if etype != "message_end":
             continue
         message = event.get("message")
@@ -224,15 +227,24 @@ def extract_pi_output(
                 "",
             )
             suffix = f": {err_detail}" if err_detail else ""
-            return None, f"Pi stopped early with stopReason={stop_reason!r}{suffix}"
+            last_stop_error = f"Pi stopped early with stopReason={stop_reason!r}{suffix}"
+            continue
         content = message.get("content")
         if not isinstance(content, list):
             return None, "Pi final assistant message has invalid content"
         blocks = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
         if not blocks or any(not isinstance(b, str) for b in blocks):
             return None, "Pi final assistant message has no usable text blocks"
+        # A completed assistant message with stopReason=="stop" supersedes any
+        # earlier transient error that Pi's built-in auto-retry recovered from.
+        last_stop_error = None
+        last_provider_error = None
         final_texts.append("\n".join(blocks))
 
+    if last_stop_error is not None:
+        return None, last_stop_error
+    if last_provider_error is not None:
+        return None, last_provider_error
     if not final_texts:
         return None, "Pi JSONL stream contained no completed assistant message"
     return "\n".join(final_texts), None

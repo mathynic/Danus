@@ -53,6 +53,64 @@ type PiApi = {
 };
 
 /**
+ * Restrict built-in `read` for `DANUS_ROLE=verifier` to verifier contracts/skills,
+ * project fact-graph/paper directories, and the global glossary. Blocks wandering
+ * into `OPERATOR.md`, `config/*.env`, `auth.json`, repo source code, or host files.
+ */
+function isWithin(target: string, root: string): boolean {
+	const rel = path.relative(root, target);
+	return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function verifierReadGuard(
+	event: ToolCallEvent,
+	role: DanusRole,
+	repoRoot: string = REPO_ROOT,
+	env: NodeJS.ProcessEnv = process.env,
+	cwd: string = process.cwd(),
+): ToolCallDecision {
+	if (role !== "verifier" || event.toolName !== "read") return undefined;
+	const rawPath = event.input?.path;
+	if (typeof rawPath !== "string" || !rawPath.trim()) return undefined;
+	const resolved = path.resolve(cwd, rawPath.trim());
+	const base = path.basename(resolved).toLowerCase();
+	if (
+		base === "operator.md" ||
+		base === "auth.json" ||
+		base.endsWith(".env") ||
+		resolved.includes(`${path.sep}config${path.sep}`) ||
+		resolved.includes(`${path.sep}runtime${path.sep}pi-agent${path.sep}`) ||
+		resolved.includes(`${path.sep}.git${path.sep}`)
+	) {
+		return {
+			block: true,
+			reason:
+				`Verifier read blocked for sensitive path '${rawPath}'. ` +
+				"Only the verifier contract/skills, project fact_graph/ files, and danus/core/glossary_global.json are readable.",
+		};
+	}
+
+	const allowedRoots = [
+		path.resolve(repoRoot, "danus/verify/agent"),
+		path.resolve(repoRoot, "agents/skills/verify"),
+		path.resolve(repoRoot, "agents/contracts/verifier.md"),
+		path.resolve(repoRoot, "runtime/projects"),
+		path.resolve(repoRoot, "danus/core/glossary_global.json"),
+	];
+	if (env.VERIFY_AGENT_HOME) allowedRoots.push(path.resolve(env.VERIFY_AGENT_HOME));
+	if (env.DANUS_AGENTS_ROOT) allowedRoots.push(path.resolve(env.DANUS_AGENTS_ROOT));
+
+	if (allowedRoots.some((root) => isWithin(resolved, root))) return undefined;
+	return {
+		block: true,
+		reason:
+			`Verifier read blocked for path outside allowed verification scope ('${rawPath}'). ` +
+			"Use the exact absolute paths provided in the prompt (project fact_graph/facts/<id>.md, " +
+			"project fact_graph/glossary.json, or danus/core/glossary_global.json).",
+	};
+}
+
+/**
  * Prevent built-in `read` from decoding binary `.pdf` streams as UTF-8 garbage
  * whenever Danus's bounded `read_paper_source` extractor is available.
  */
@@ -388,7 +446,8 @@ export class DanusToolsBridge {
 }
 
 export default async function danusTools(pi: PiApi): Promise<void> {
-	const bridge = new DanusToolsBridge(resolveExecutionConfig());
+	const config = resolveExecutionConfig();
+	const bridge = new DanusToolsBridge(config);
 	try {
 		await bridge.start();
 		bridge.register(pi);
@@ -396,6 +455,9 @@ export default async function danusTools(pi: PiApi): Promise<void> {
 		await bridge.close();
 		throw error;
 	}
-	pi.on("tool_call", (event) => pdfReadGuard(event, new Set(bridge.toolNames())));
+	const available = new Set(bridge.toolNames());
+	pi.on("tool_call", (event) =>
+		verifierReadGuard(event, config.role) ?? pdfReadGuard(event, available),
+	);
 	pi.on("session_shutdown", async () => bridge.close());
 }

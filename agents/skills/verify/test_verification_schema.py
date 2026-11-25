@@ -166,3 +166,19 @@ def test_reject_on_gap_alone():
 def test_contract_violations_raise(payload):
     with pytest.raises(ValueError):
         validate_verification_output(payload)
+
+
+def test_operational_error_verdict_is_not_accepted_as_math_verdict():
+    # Operational no-verdict ("verdict": "error") must never pass the math verdict
+    # schema (only "correct" or "wrong" may reach the fact gate).
+    op_err = {
+        "verification_report": {
+            "summary": "PDF unreadable (corrupted font CMap)",
+            "critical_errors": [],
+            "gaps": [],
+        },
+        "verdict": "error",
+        "repair_hints": "",
+    }
+    with pytest.raises(ValueError):
+        validate_verification_output(op_err)

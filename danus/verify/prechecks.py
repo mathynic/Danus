@@ -22,7 +22,8 @@ import re
 from typing import Optional, Tuple
 
 # --------------------------------------------------------------------------- #
-# vacuousness thresholds (env-configurable)                                   #
+# vacuousness thresholds (env-configurable, read at call time with module     #
+# attribute overrides preserved for tests)                                    #
 # --------------------------------------------------------------------------- #
 MIN_STATEMENT_CHARS = int(os.getenv("VERIFY_MIN_STATEMENT_CHARS", "10"))
 MIN_PROOF_CHARS = int(os.getenv("VERIFY_MIN_PROOF_CHARS", "30"))
@@ -41,6 +42,24 @@ _VACUOUS_PROOF_MARKERS = (
 VERIFY_REJECT_PROBLEM_MD_CITATIONS = os.getenv("VERIFY_REJECT_PROBLEM_MD_CITATIONS", "1") == "1"
 VERIFY_REJECT_UNPROVEN_CONDITIONALS = os.getenv("VERIFY_REJECT_UNPROVEN_CONDITIONALS", "1") == "1"
 VERIFY_REJECT_VAGUE_GESTURES = os.getenv("VERIFY_REJECT_VAGUE_GESTURES", "1") == "1"
+VERIFY_REJECT_NON_SELF_CONTAINED = os.getenv("VERIFY_REJECT_NON_SELF_CONTAINED", "1") == "1"
+
+
+def _int_setting(attr_val: int, env_name: str) -> int:
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return attr_val
+    try:
+        return int(raw)
+    except ValueError:
+        return attr_val
+
+
+def _bool_setting(attr_val: bool, env_name: str) -> bool:
+    if not attr_val:
+        return False
+    raw = os.getenv(env_name)
+    return True if raw is None else raw == "1"
 
 # P1: problem.md / data/<NAME>.md cited as a substantive math source.
 _PROBLEM_MD_CITATION_PATTERNS = (
@@ -64,12 +83,34 @@ _CONDITIONAL_PREMISE_PATTERNS = (
     re.compile(r"\bsuppose\s+(?:that\s+)?the\s+(?:no-hit\s+)?(?:putative\s+)?(?:residual|survivor|cell|data)\s+has\s+been\s+(?:reduced|narrowed|placed|moved|brought|driven)", re.IGNORECASE),
 )
 
-_FACT_ID_PATTERN = re.compile(r"\b[0-9a-f]{16}\b")
+# Require at least one hex letter a-f for bare 16-char tokens (or explicit
+# `fact`/`fact_id` label for all-digit 16-char tokens) so bare 16-digit decimal
+# mathematical constants do not falsely satisfy P3/P5 citation exemptions.
+_FACT_ID_PATTERN = re.compile(
+    r"(?:\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}\b"
+    r"|\bfact(?:_id|\s+id)?\s*[:=#]?\s*`?[0-9]{16}`?\b)",
+    re.IGNORECASE,
+)
 _EXPLICIT_CITATION_PATTERN = re.compile(
-    r"(?:\b[0-9a-f]{16}\b"
+    r"(?:\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}\b"
+    r"|\bfact(?:_id|\s+id)?\s*[:=#]?\s*`?[0-9]{16}`?\b"
     r"|\barXiv[:\s]*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\b"
     r"|\b10\.\d{4,9}/[^\s,;)\]]+)",
     re.IGNORECASE,
+)
+
+# P6: statement opens by deferring its hypotheses to another fact_id or unnamed
+# "standard hypotheses" instead of being self-contained.
+_NON_SELF_CONTAINED_PATTERNS = (
+    re.compile(
+        r"^\s*under\s+the\s+(?:same\s+)?(?:[a-z0-9_-]+\s+){0,5}hypotheses\s+"
+        r"(?:and\s+definitions\s+)?(?:of|in|from|as)\s+fact\s+`?[0-9a-f]{16}`?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*under\s+the\s+standard\s+(?:[a-z0-9_-]+\s+){0,4}hypotheses\b",
+        re.IGNORECASE,
+    ),
 )
 
 # P5: vague gestures at classical/well-known results without a specific citation.
@@ -95,15 +136,17 @@ def is_vacuous_proof(proof: str) -> Tuple[bool, str]:
     """(is_vacuous, reason). Conservative: only flags proofs that are short AND
     reduce to a single vacuous marker. A real one-line theorem-citing proof passes."""
     cleaned = _strip_markdown_noise(proof)
-    if len(cleaned) < MIN_PROOF_CHARS:
+    min_chars = _int_setting(MIN_PROOF_CHARS, "VERIFY_MIN_PROOF_CHARS")
+    min_words = _int_setting(MIN_PROOF_WORDS, "VERIFY_MIN_PROOF_WORDS")
+    if len(cleaned) < min_chars:
         return True, (
             f"proof has only {len(cleaned)} substantive characters after stripping "
-            f"markdown noise (minimum {MIN_PROOF_CHARS}). A vacuous or near-empty "
+            f"markdown noise (minimum {min_chars}). A vacuous or near-empty "
             "proof cannot be passed by the verifier."
         )
     word_count = len(re.findall(r"\b\w+\b", cleaned))
-    if word_count < MIN_PROOF_WORDS:
-        return True, f"proof has only {word_count} substantive words (minimum {MIN_PROOF_WORDS})."
+    if word_count < min_words:
+        return True, f"proof has only {word_count} substantive words (minimum {min_words})."
     stripped_lowered = re.sub(r"[^\w\s]", "", cleaned.lower()).strip()
     for marker in _VACUOUS_PROOF_MARKERS:
         if stripped_lowered == marker:
@@ -117,10 +160,11 @@ def is_vacuous_proof(proof: str) -> Tuple[bool, str]:
 def is_vacuous_statement(statement: str) -> Tuple[bool, str]:
     """(is_vacuous, reason). Only refuses statements too short to be real."""
     cleaned = _strip_markdown_noise(statement)
-    if len(cleaned) < MIN_STATEMENT_CHARS:
+    min_chars = _int_setting(MIN_STATEMENT_CHARS, "VERIFY_MIN_STATEMENT_CHARS")
+    if len(cleaned) < min_chars:
         return True, (
             f"statement has only {len(cleaned)} substantive characters after "
-            f"stripping markdown noise (minimum {MIN_STATEMENT_CHARS}). Refusing to "
+            f"stripping markdown noise (minimum {min_chars}). Refusing to "
             "verify against an essentially empty statement."
         )
     return False, ""
@@ -128,7 +172,7 @@ def is_vacuous_statement(statement: str) -> Tuple[bool, str]:
 
 def check_problem_md_citation(proof: str) -> Optional[str]:
     """P1: reject proofs citing problem.md / data/<NAME>.md as a math source."""
-    if not VERIFY_REJECT_PROBLEM_MD_CITATIONS or not isinstance(proof, str) or not proof:
+    if not _bool_setting(VERIFY_REJECT_PROBLEM_MD_CITATIONS, "VERIFY_REJECT_PROBLEM_MD_CITATIONS") or not isinstance(proof, str) or not proof:
         return None
     for pat in _PROBLEM_MD_CITATION_PATTERNS:
         m = pat.search(proof)
@@ -146,7 +190,7 @@ def check_problem_md_citation(proof: str) -> Optional[str]:
 def check_unproven_conditional_premises(proof: str) -> Optional[str]:
     """P3: reject "Assume the verified ... reductions have narrowed ..." UNLESS a
     16-hex fact_id appears in the same paragraph backing it."""
-    if not VERIFY_REJECT_UNPROVEN_CONDITIONALS or not isinstance(proof, str) or not proof:
+    if not _bool_setting(VERIFY_REJECT_UNPROVEN_CONDITIONALS, "VERIFY_REJECT_UNPROVEN_CONDITIONALS") or not isinstance(proof, str) or not proof:
         return None
     for pat in _CONDITIONAL_PREMISE_PATTERNS:
         for m in pat.finditer(proof):
@@ -177,7 +221,7 @@ def check_vague_gestures(proof: str) -> Optional[str]:
     a DOI), let the LLM verifier audit that citation substantively instead of
     syntactically rejecting a cited proof with HTTP 400.
     """
-    if not VERIFY_REJECT_VAGUE_GESTURES or not isinstance(proof, str) or not proof:
+    if not _bool_setting(VERIFY_REJECT_VAGUE_GESTURES, "VERIFY_REJECT_VAGUE_GESTURES") or not isinstance(proof, str) or not proof:
         return None
     for pat in _VAGUE_GESTURE_PATTERNS:
         for m in pat.finditer(proof):
@@ -200,18 +244,40 @@ def check_vague_gestures(proof: str) -> Optional[str]:
     return None
 
 
+def check_non_self_contained_statement(statement: str) -> Optional[str]:
+    """P6: reject statements that open by deferring their hypotheses to another
+    fact_id or unnamed 'standard hypotheses' instead of listing them."""
+    if not _bool_setting(VERIFY_REJECT_NON_SELF_CONTAINED, "VERIFY_REJECT_NON_SELF_CONTAINED") or not isinstance(statement, str) or not statement:
+        return None
+    for pat in _NON_SELF_CONTAINED_PATTERNS:
+        m = pat.search(statement)
+        if m:
+            return (
+                f"Hard Prohibition P6: statement is not self-contained (matched {m.group(0)!r}); "
+                f"explicitly list all hypotheses and definitions in the statement itself instead "
+                f"of deferring them to another fact. Override: set VERIFY_REJECT_NON_SELF_CONTAINED=0."
+            )
+    return None
+
+
 def run_prechecks(statement: str, proof: str) -> Optional[Tuple[int, str]]:
     """Run every pre-check. Returns ``(http_status, detail)`` for the first
     rejection, or ``None`` if all pass. The vacuous checks are 400s; the P1/P3/P5
     hard prohibitions are 400s run on BOTH the proof and the statement (a bad
-    pattern can hide in a lemma's hypothesis). A pathological regex is treated as
-    'no match' (defensive) so a check can never turn into a 500."""
+    pattern can hide in a lemma's hypothesis), and P6 runs on the statement."""
     vac, reason = is_vacuous_statement(statement)
     if vac:
         return 400, f"vacuous statement: {reason}"
     vac, reason = is_vacuous_proof(proof)
     if vac:
         return 400, f"vacuous proof: {reason}"
+
+    try:
+        p6_reason = check_non_self_contained_statement(statement)
+    except Exception:  # noqa: BLE001
+        p6_reason = None
+    if p6_reason:
+        return 400, f"[P6 on statement] {p6_reason}"
 
     for check_fn, name in (
         (check_problem_md_citation, "P1"),

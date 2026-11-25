@@ -25,10 +25,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from danus import harness
+from danus.authoring.common import sanitize_json_escapes_and_commas
 
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parent.parent
 _FENCED_JSON_RE = re.compile(r"\s*```(?:json)?\s*(\{.*\})\s*```\s*", re.DOTALL)
+_CITED_FACT_ID_RE = re.compile(r"\b(?=[0-9a-f]{0,15}[a-f])[0-9a-f]{16}\b")
+_MAX_INLINED_FACTS = 12
+_MAX_INLINED_FACT_CHARS = 24_000
 
 
 def _agent_home() -> Path:
@@ -152,6 +156,61 @@ def _results_dir(run_id: str) -> Path:
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
+def _projects_root() -> Path:
+    override = os.getenv("DANUS_AGENTS_ROOT", "").strip()
+    return Path(override).resolve() if override else (_REPO_ROOT / "runtime" / "projects").resolve()
+
+
+def _inline_cited_facts(project_dir: Path, statement: str, proof: str) -> str:
+    """Resolve 16-hex fact_ids cited in ``statement`` or ``proof`` against
+    ``project_dir/fact_graph/facts/<id>.md`` and return a bounded summary block
+    so the verifier does not need extra ``read`` round-trips (or guess paths)."""
+    facts_dir = project_dir / "fact_graph" / "facts"
+    if not facts_dir.is_dir():
+        return ""
+    cited: List[str] = []
+    for fid in _CITED_FACT_ID_RE.findall(f"{statement}\n{proof}"):
+        if fid not in cited:
+            cited.append(fid)
+            if len(cited) >= _MAX_INLINED_FACTS:
+                break
+    if not cited:
+        return ""
+
+    blocks: List[str] = []
+    used = 0
+    for fid in cited:
+        fpath = facts_dir / f"{fid}.md"
+        if not fpath.is_file():
+            entry = f"- `{fid}`: NOT FOUND in `{facts_dir}` (may be missing, typoed, or revoked)."
+        else:
+            try:
+                raw = fpath.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            # Keep the statement + frontmatter snippet (or full file if compact).
+            if len(raw) > 2200:
+                m_stmt = re.search(r"(?is)(##\s*statement\s*\n.*?)(?=\n##\s|\Z)", raw)
+                snippet = m_stmt.group(1).strip() if m_stmt else raw[:2000].rstrip()
+                entry = (
+                    f"### Cited fact `{fid}` (path: `{fpath}` — statement excerpt; "
+                    f"read the full file if proof details are needed)\n{snippet}"
+                )
+            else:
+                entry = f"### Cited fact `{fid}` (path: `{fpath}`)\n{raw}"
+        if used + len(entry) + 2 > _MAX_INLINED_FACT_CHARS:
+            break
+        blocks.append(entry)
+        used += len(entry) + 2
+    if not blocks:
+        return ""
+    return (
+        "\n\nCited_facts_context (resolved directly from the project fact graph — "
+        "exact absolute paths shown if you need full proofs):\n"
+        + "\n\n".join(blocks)
+    )
+
+
 def build_prompt(
     run_id: str,
     statement: str,
@@ -160,14 +219,23 @@ def build_prompt(
     project: Optional[str] = None,
     retry_note: Optional[str] = None,
 ) -> str:
+    global_glossary = (_REPO_ROOT / "danus" / "core" / "glossary_global.json").resolve()
     project_section = ""
+    cited_facts_section = ""
     if project and _PROJECT_NAME_RE.match(project.strip()):
         pname = project.strip()
+        pdir = (_projects_root() / pname).resolve()
+        facts_dir = pdir / "fact_graph" / "facts"
+        glossary_path = pdir / "fact_graph" / "glossary.json"
         project_section = (
             f" Project: {pname} "
-            f"(fact graph: runtime/projects/{pname}/fact_graph/facts/<fact_id>.md; "
-            f"glossary: runtime/projects/{pname}/fact_graph/glossary.json)."
+            f"(fact graph: {facts_dir}/<fact_id>.md; "
+            f"glossary: {glossary_path}; "
+            f"global glossary: {global_glossary})."
         )
+        cited_facts_section = _inline_cited_facts(pdir, statement, proof)
+    else:
+        project_section = f" (global glossary: {global_glossary})."
     refs_section = ""
     if external_refs:
         refs_json = json.dumps(external_refs, ensure_ascii=False, indent=2)
@@ -178,7 +246,8 @@ def build_prompt(
         )
     retry_section = f"\n\n{retry_note.strip()}" if retry_note and retry_note.strip() else ""
     return (
-        f"Run_id: {run_id}.{project_section} Statement: {statement}. Proof:\n{proof}{refs_section}\n\n"
+        f"Run_id: {run_id}.{project_section} Statement: {statement}. Proof:\n{proof}"
+        f"{cited_facts_section}{refs_section}\n\n"
         "Use AGENTS.md to verify the proof for the statement. Return the final "
         "verification payload as exactly one JSON object matching the Output JSON "
         "Contract. Do not wrap it in prose and do not write an output file."
@@ -292,9 +361,16 @@ class PiVerifierStopped(ValueError):
 
 
 def _final_assistant_text(stdout: str) -> str:
-    """Collect final assistant text blocks from Pi's JSONL event protocol."""
+    """Collect final assistant text blocks from Pi's JSONL event protocol.
+
+    If Pi hit a transient provider error mid-session (an earlier assistant
+    ``message_end`` with ``stopReason == 'error'``) and Pi's built-in auto-retry
+    subsequently completed a final assistant message with ``stopReason == 'stop'``,
+    honor the recovered completion rather than failing on the earlier error.
+    """
 
     final_texts: List[str] = []
+    last_stop_error: Optional[PiVerifierStopped] = None
     for number, line in enumerate(stdout.splitlines(), start=1):
         if not line.strip():
             continue
@@ -317,9 +393,10 @@ def _final_assistant_text(stdout: str) -> str:
                 reason = "the verifier run was aborted before returning a verdict"
             else:
                 reason = _verification_failure_reason(stdout, "")
-            raise PiVerifierStopped(
+            last_stop_error = PiVerifierStopped(
                 f"Pi final assistant message stopped with {stop_reason!r}: {reason}"
             )
+            continue
         content = message.get("content")
         if not isinstance(content, list):
             raise ValueError("Pi final assistant message has invalid content")
@@ -327,7 +404,11 @@ def _final_assistant_text(stdout: str) -> str:
                        if isinstance(block, dict) and block.get("type") == "text"]
         if not text_blocks or any(not isinstance(block, str) for block in text_blocks):
             raise ValueError("Pi final assistant message has no usable text blocks")
+        # A completed assistant response supersedes an earlier transient error.
+        last_stop_error = None
         final_texts.append("\n".join(text_blocks))
+    if last_stop_error is not None:
+        raise last_stop_error
     if not final_texts:
         raise ValueError("expected exactly one final Pi assistant message, found none")
     # Pi integrations may split a single answer across text blocks or emit
@@ -380,66 +461,9 @@ def _extract_declared_verdict(payload: Dict[str, Any]) -> Any:
     return top_verdict if top_verdict not in (None, "") else nested_verdict
 
 
-def _sanitize_json_escapes_and_commas(text: str) -> str:
-    """Lossless fallback fixer for LaTeX backslashes and trailing commas in JSON.
-
-    Only invoked when strict ``json.JSONDecoder`` fails to recover any verdict.
-    Preserves valid JSON escapes (including already-escaped ``\\\\`` and
-    ``\\uXXXX``) while escaping invalid backslash sequences such as ``\\sigma``
-    or ``\\neq`` inside quoted strings, and removes trailing commas before
-    ``}`` or ``]`` outside strings.
-    """
-    out: List[str] = []
-    n = len(text)
-    i = 0
-    in_string = False
-    valid_escapes = frozenset(('"', "\\", "/", "b", "f", "n", "r", "t"))
-    hex_chars = frozenset("0123456789abcdefABCDEF")
-
-    while i < n:
-        ch = text[i]
-        if in_string:
-            if ch == '"':
-                in_string = False
-                out.append(ch)
-                i += 1
-            elif ch == "\\":
-                if i + 1 >= n:
-                    out.append("\\\\")
-                    i += 1
-                else:
-                    nxt = text[i + 1]
-                    if nxt in valid_escapes:
-                        out.append("\\")
-                        out.append(nxt)
-                        i += 2
-                    elif nxt == "u" and i + 5 < n and all(c in hex_chars for c in text[i + 2 : i + 6]):
-                        out.append(text[i : i + 6])
-                        i += 6
-                    else:
-                        out.append("\\\\")
-                        i += 1
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            if ch == '"':
-                in_string = True
-                out.append(ch)
-                i += 1
-            elif ch == ",":
-                j = i + 1
-                while j < n and text[j] in " \t\r\n":
-                    j += 1
-                if j < n and text[j] in ("}", "]"):
-                    i += 1
-                else:
-                    out.append(ch)
-                    i += 1
-            else:
-                out.append(ch)
-                i += 1
-    return "".join(out)
+# Reuse the shared lossless LaTeX-backslash & trailing-comma JSON repairer
+# (handles \frac/\ref/\beta without corrupting them into JSON control chars).
+_sanitize_json_escapes_and_commas = sanitize_json_escapes_and_commas
 
 
 def _normalize_verification_format(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -642,10 +666,11 @@ def _write_log(log_path: Path, command: List[str], started_at: str,
                stdout: str, stderr: str, *, finished_at: Optional[str] = None,
                duration_seconds: Optional[float] = None,
                returncode: Optional[int] = None, timed_out: bool = False) -> None:
+    duration_str = "" if duration_seconds is None else f"{duration_seconds:.3f}"
     metadata = (
         f"started_at_utc: {started_at}\n"
         f"finished_at_utc: {finished_at or ''}\n"
-        f"duration_seconds: {'' if duration_seconds is None else duration_seconds:.3f}\n"
+        f"duration_seconds: {duration_str}\n"
         f"returncode: {'' if returncode is None else returncode}\n"
         f"timed_out: {str(timed_out).lower()}\n"
     )
@@ -678,6 +703,16 @@ def _captured_text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return ""
+
+
+def _is_retryable_exit_reason(reason: str) -> bool:
+    """Retry transient upstream/network/timeout nonzero exits, never permanent failures."""
+    low = reason.casefold()
+    return any(marker in low for marker in (
+        "upstream server error",
+        "timed out or was aborted",
+        "could not connect to the provider",
+    ))
 
 
 def _is_retryable_stop(exc: PiVerifierStopped) -> bool:
@@ -802,12 +837,21 @@ def run_verification(
         finished_at = datetime.now(timezone.utc).isoformat()
         duration = time.monotonic() - started_clock
         if completed.returncode != 0:
+            reason = _verification_failure_reason(completed.stdout, completed.stderr)
+            if attempt < total_attempts and _is_retryable_exit_reason(reason):
+                _try_write_log(
+                    results_dir / f"attempt_{attempt}.log.md", cmd, started_at,
+                    completed.stdout, completed.stderr,
+                    finished_at=finished_at, duration_seconds=duration,
+                    returncode=completed.returncode,
+                )
+                retry_note = None
+                continue
             log_error = _try_write_log(
                 log_path, cmd, started_at, completed.stdout, completed.stderr,
                 finished_at=finished_at, duration_seconds=duration,
                 returncode=completed.returncode,
             )
-            reason = _verification_failure_reason(completed.stdout, completed.stderr)
             raise HTTPException(status_code=500,
                                 detail=(f"Pi verifier failed with exit code {completed.returncode}: {reason}. "
                                         f"Verification run {run_id}. "

@@ -87,7 +87,7 @@ case "${1:-}" in
     esac ;;
   test)
     echo "== probing services =="
-    bash "$DANUS_ROOT/scripts/check-codex.sh" 2>/dev/null | sed 's/^/  codex: /' || true
+    bash "$DANUS_ROOT/scripts/check-pi.sh" 2>/dev/null | sed 's/^/  pi: /' || true
     case "$(danus_verify_health)" in
       ours)    echo "  ok   verify  http://127.0.0.1:$VERIFY_PORT (ours)" ;;
       foreign) echo "  FAIL verify  :$VERIFY_PORT answered by a FOREIGN process (not ours) — set a distinct VERIFY_PORT" ;;

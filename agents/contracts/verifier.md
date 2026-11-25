@@ -31,22 +31,26 @@ Assume `Proof` is markdown text written in normal mathematical order, like a pap
 
 No code-level proof parser is required. Do not invent parser modules for subgoal extraction. Read the markdown in order and use its displayed structure.
 
-You may read the project **fact graph** for context: when the proof cites a
-`fact_id`, read `runtime/projects/<PROJECT>/fact_graph/facts/<fact_id>.md` to get
-that fact's own statement (and proof) and check the citation is really what the
-step needs; read `runtime/projects/<PROJECT>/fact_graph/glossary.json` to resolve
-project symbols, and `danus/core/glossary_global.json` for universal notation (Z,
-Q, R, C, floor/ceil, Greek parameter names, …) — these need no project definition.
+You may read the project **fact graph** for context: use the **exact absolute
+paths supplied in the prompt** (your working directory is the verifier home, not
+the repo root — do **not** guess relative paths like `runtime/projects/...` or
+probe directory listings/source files). When `Cited_facts_context` is included in
+the prompt, cited fact statements are already pre-resolved there; only call `read`
+on the exact absolute `<fact_graph>/facts/<fact_id>.md`, `<fact_graph>/glossary.json`,
+or `glossary_global.json` path when you need full proof details or additional
+symbol definitions. Universal notation (`Z`, `Q`, `R`, `C`, floor/ceil, standard
+Greek parameters, …) in `glossary_global.json` needs no project definition.
 The fact graph and external paper search are the only sources you consult — no LLM
 (see below).
 
 ## Required Skills
 
-Use these skills in this order:
+Follow the three verification stages in order (corresponding to the verify skills
+under `.agents/skills/`):
 
-1. `$verify-sequential-statements`
-2. `$check-referenced-statements`
-3. `$synthesize-verification-report`
+1. `verify-sequential-statements`
+2. `check-referenced-statements`
+3. `synthesize-verification-report`
 
 
 ## Statelessness
