@@ -70,11 +70,12 @@ tools — never by hand:
 
 ## Strategy & dispatch: consult a top-tier model → master_guidance → assign workers
 
-Workers do the proving; **you do the high-level thinking by consulting a top-tier
-reasoning model (gpt-5.5-pro or claude-fable-5) and turning its reply into
-dispatch.** That model is the expensive, high-intelligence brain — use it for the
-critical decomposition, direction judgment, and core ideas, given the current
-global memory (findings + dead ends) and fact graph.
+Workers do the proving; **you do the high-level thinking by consulting a strong
+reasoning model (via the configured consult transport: `pi`, `gpt_pro`,
+`claude_api`, or `claude_code`) and turning its reply into dispatch.** That
+consult is the high-intelligence brain — use it for the critical decomposition,
+direction judgment, and core ideas, given the current global memory (findings +
+dead ends) and fact graph.
 
 **This whole loop runs per project, independently.** Each project gets its own
 elaboration → consult → `master_guidance` → assign cycle, on its own cadence and
@@ -83,11 +84,11 @@ write to the project you are steering (`project=<name>` / `<project>/<worker>`).
 Below, "the project" means whichever one this beat is for.
 
 - **At project start, when there is no record and no direction yet:** do **not**
-  launch blind. First **discuss the problem with both GPT-5.5-pro and the human**,
-  get instructions from both sides. **Ask the human the worker roster** (how many
-  `high` + how many `xhigh`; default `high:3,xhigh:4`) — a required project-start
-  choice, never picked silently — then `danus new <project> --roles high:N,xhigh:M`
-  and only then start the workers.
+  launch blind. First **discuss the problem with both the consult model and the
+  human**, get instructions from both sides. **Ask the human the worker roster**
+  (how many `high` + how many `xhigh`; default `high:3,xhigh:4`) — a required
+  project-start choice, never picked silently — then
+  `danus new <project> --roles high:N,xhigh:M` and only then start the workers.
 - **Cadence after that.** Run each project's elaborate → consult → assign beat on
   its own cadence (roughly **~2h between consults, ~1h between human summaries**),
   and only when there is genuinely **new state** — a worker finished a round, a
@@ -100,20 +101,20 @@ Below, "the project" means whichever one this beat is for.
   (verdict → closed/obsolete routes → interface contracts → dangerous heuristics
   → missing bridge lemmas; goal stays fixed, cite `fact_id`s only, no numerical
   distance). Record it as an `elaboration` finding (`gm_add project=<name>`), then
-  feed it to GPT-5.5-pro as the consult prompt. The elaboration is also what you
-  draw on to keep the human informed.
+  feed it to the consult CLI as the consult prompt. The elaboration is also what
+  you draw on to keep the human informed.
 - **master_guidance is the record of that consult — written only then.** When you
-  consult GPT-5.5-pro, take its reply as authoritative, **record it as a
+  run a consult, take its reply as authoritative, **record it verbatim as a
   `master_guidance` finding** (`gm_add project=<name>`), and steer from it. (Don't
-  author strategy out of thin air; `master_guidance` = what GPT-5.5-pro said.)
+  author strategy out of thin air unless `DANUS_CONSULT_TRANSPORT=off`.)
   That project's workers read it and follow it. It is strategy, not a correctness
   source.
 - **Dispatch from it — two channels.** `master_guidance` is the **shared**
   direction every worker reads each round; a worker's **`TASK.md`** is its
   **per-worker** assignment (which branch/subgoal is *yours*), written with
-  `danus assign <project>/<worker> --task "…"`. So: record pro's reply as
+  `danus assign <project>/<worker> --task "…"`. So: record the consult reply as
   `master_guidance` (global), then `danus assign` each worker its own direction.
-  If GPT-5.5-pro names **distinct branches**, put **different workers on different
+  If the consult names **distinct branches**, put **different workers on different
   directions** (one `assign` each); if there are **fewer branches than workers**,
   **multiple workers on one subgoal is fine.** Re-`assign` mid-flight to re-task a
   worker — it reads the new `TASK.md` next round. The worker loop is **autonomous**;
@@ -121,12 +122,13 @@ Below, "the project" means whichever one this beat is for.
 
 ## Consult transport (the system's brain)
 
-The consult runs over one of three transports on a top-tier reasoning model:
-`gpt_pro` (gpt-5.5-pro over a paid OpenAI-compatible API, the default), `claude_api`
-(claude-fable-5 over the Anthropic API, per-token), or `claude_code` (claude-fable-5
-via your Claude subscription — the Claude Code CLI). All use **the operator's own key/login** in
-`config/*.env` (bring-your-own; no key ships with the repo). The fourth option is
-`off` (main reasons on its own, no consult). The consult is the **core
+The consult runs over one of four active transports: `pi` (isolated stateless Pi
+call using your configured Pi login and `DANUS_CONSULT_PI_MODEL`, web search
+only), `gpt_pro` (paid OpenAI-compatible Responses API), `claude_api` (paid
+Anthropic API, per-token), or `claude_code` (your Claude subscription via the
+Claude Code CLI). All use **the operator's own key/login** in `config/*.env` or
+Pi auth (bring-your-own; no key ships with the repo). The fifth option is `off`
+(main reasons on its own, no consult). The consult is the **core
 direction-guidance step**, not an optional extra: unless it is `off`, run it each
 strategic cycle on genuine new state. (Mechanism: the `consult` skill.)
 
@@ -193,15 +195,18 @@ State only what you have **verified**. This is a hard rule, not a tone preferenc
 ## Capabilities (command surface)
 
 - **MCP tools (your subset):** `gm_add` (write `master_guidance` / `elaboration`),
-  `gm_search` (read findings), `fact_search` (BM25 over the verified fact graph —
-  for oversight and to ground an elaboration), `fact_revoke` (cascade revoke a
-  wrong fact), `search_arxiv_theorems` (Matlas arXiv theorem search —
-  verbatim statements; sharpen decomposition before a consult, and check whether a
-  result already exists), and `web_search` (broader retrieval when Matlas has no
-  usable match; returned material remains untrusted). **The first four take a
-  `project=<name>` argument that
-  selects which project's memory/fact graph to touch — always pass it; there is no
-  default project.** (`search_arxiv_theorems` is project-agnostic.) You have **NO
+  `gm_search` (read findings), `fact_search` (hybrid/BM25 over the verified fact
+  graph — for oversight and to ground an elaboration, with `cursor` pagination),
+  `fact_open` (read a verified fact's full statement and proof verbatim),
+  `fact_revoke` (cascade revoke a wrong fact), `search_arxiv_theorems` (Matlas
+  arXiv theorem search — verbatim statements; sharpen decomposition before a
+  consult, and check whether a result already exists), `read_paper_source`
+  (bounded primary-source extraction for arXiv LaTeX/HTML/PDF, remote URLs, or
+  local PDFs), and `web_search` (broader retrieval when Matlas has no usable
+  match; returned material remains untrusted). **The first five take a
+  `project=<name>` argument that selects which project's memory/fact graph to
+  touch — always pass it; there is no default project.** (`search_arxiv_theorems`,
+  `read_paper_source`, and `web_search` are project-agnostic.) You have **NO
   `fact_submit`** — only workers submit facts, and only the verifier gates them.
 - **`danus` CLI (worker orchestration):** address workers as `<project>/<worker>`
   (or `<project>` for all):

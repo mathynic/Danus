@@ -614,6 +614,24 @@ def test_per_service_pi_model_thinking_are_independent_and_required():
         with pytest.raises(RuntimeError, match="DANUS_PI_WRITE_PAPER_MODEL"):
             server._model()
 
+    # paper_verify_math model/thinking precedence:
+    # DANUS_PI_PAPER_VERIFY_* -> DANUS_PI_VERIFY_* -> DANUS_PI_WRITE_PAPER_*
+    with env(DANUS_PI_WRITE_PAPER_MODEL="wp-model", DANUS_PI_WRITE_PAPER_THINKING="medium",
+             DANUS_PI_VERIFY_MODEL="v-model", DANUS_PI_VERIFY_THINKING="high",
+             DANUS_PI_PAPER_VERIFY_MODEL="pv-model", DANUS_PI_PAPER_VERIFY_THINKING="xhigh"):
+        assert server._paper_verify_model() == "pv-model"
+        assert server._paper_verify_thinking() == "xhigh"
+    with env(DANUS_PI_WRITE_PAPER_MODEL="wp-model", DANUS_PI_WRITE_PAPER_THINKING="medium",
+             DANUS_PI_VERIFY_MODEL="v-model", DANUS_PI_VERIFY_THINKING="high",
+             DANUS_PI_PAPER_VERIFY_MODEL=None, DANUS_PI_PAPER_VERIFY_THINKING=None):
+        assert server._paper_verify_model() == "v-model"
+        assert server._paper_verify_thinking() == "high"
+    with env(DANUS_PI_WRITE_PAPER_MODEL="wp-model", DANUS_PI_WRITE_PAPER_THINKING="medium",
+             DANUS_PI_VERIFY_MODEL=None, DANUS_PI_VERIFY_THINKING=None,
+             DANUS_PI_PAPER_VERIFY_MODEL=None, DANUS_PI_PAPER_VERIFY_THINKING=None):
+        assert server._paper_verify_model() == "wp-model"
+        assert server._paper_verify_thinking() == "medium"
+
 
 _VERDICT_JSON = (
     '[{"key": "AC24", "verdict": "verified", '

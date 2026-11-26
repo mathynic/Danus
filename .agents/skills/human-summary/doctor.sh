@@ -22,7 +22,20 @@ fi
 if [ -z "$CHROME" ] && [ -n "${DANUS_ROOT:-}" ] && [ -x "$DANUS_ROOT/runtime/bin/chrome-report-wsl" ]; then
   CHROME="$DANUS_ROOT/runtime/bin/chrome-report-wsl"
 fi
-if [ -n "$CHROME" ] && command -v "$CHROME" >/dev/null 2>&1; then ok "chrome: $CHROME"
+if [ -z "$CHROME" ] && grep -qi microsoft /proc/version 2>/dev/null; then
+  for cand in \
+    "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" \
+    "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \
+    "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe" \
+    "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+  do
+    if [ -x "$cand" ]; then
+      CHROME="$cand"
+      break
+    fi
+  done
+fi
+if [ -n "$CHROME" ] && { [ -x "$CHROME" ] || command -v "$CHROME" >/dev/null 2>&1; }; then ok "chrome: $CHROME"
 else warn "no Chrome binary ('${CHROME:-unset}') — set DANUS_CHROME_BIN or install Chrome/Chromium (PDF render needs it)"; fi
 
 if [ -d "$HERE/node_modules/katex" ]; then ok "katex node module present (offline CSS)"

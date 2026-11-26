@@ -109,6 +109,32 @@ def _reference_thinking() -> str:
     return value
 
 
+def _paper_verify_model() -> str:
+    """Resolve the whole-paper math verifier model.
+
+    Precedence: explicit ``DANUS_PI_PAPER_VERIFY_MODEL`` → shared verifier
+    ``DANUS_PI_VERIFY_MODEL`` → ``DANUS_PI_WRITE_PAPER_MODEL``.
+    """
+    for env_name in ("DANUS_PI_PAPER_VERIFY_MODEL", "DANUS_PI_VERIFY_MODEL"):
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            return value
+    return _model()
+
+
+def _paper_verify_thinking() -> str:
+    """Resolve the whole-paper math verifier thinking level.
+
+    Precedence: explicit ``DANUS_PI_PAPER_VERIFY_THINKING`` → shared verifier
+    ``DANUS_PI_VERIFY_THINKING`` → ``DANUS_PI_WRITE_PAPER_THINKING``.
+    """
+    for env_name in ("DANUS_PI_PAPER_VERIFY_THINKING", "DANUS_PI_VERIFY_THINKING"):
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            return value
+    return _thinking()
+
+
 _effort = _thinking  # compatibility for callers/tests using the legacy name
 
 
@@ -157,10 +183,31 @@ def _finalize_pi_res(res: Dict[str, Any], *, artifact_noun: str) -> Dict[str, An
     return res
 
 
-def _drive(prompt: str, effort: Optional[str] = None) -> Dict[str, Any]:
+def _call_drive(prompt: str, *, effort: Optional[str] = None,
+                model: Optional[str] = None) -> Dict[str, Any]:
+    """Call ``_drive``, forwarding optional ``effort``/``model`` only when supported
+    by the active function (keeps monkeypatched ``_drive(prompt)`` test stubs working)."""
+    try:
+        params = inspect.signature(_drive).parameters
+    except (TypeError, ValueError):
+        return _drive(prompt)
+    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: Dict[str, Any] = {}
+    if effort is not None and ("effort" in params or has_varkw):
+        kwargs["effort"] = effort
+    if model is not None and ("model" in params or has_varkw):
+        kwargs["model"] = model
+    return _drive(prompt, **kwargs)
+
+
+def _drive(prompt: str, effort: Optional[str] = None,
+           model: Optional[str] = None) -> Dict[str, Any]:
     """Run the Pi driver once (in JSON mode when supported so truncation/aborts
     are caught) and classify the outcome honestly."""
-    kwargs: Dict[str, Any] = {"model": _model(), "thinking": effort or _thinking()}
+    kwargs: Dict[str, Any] = {
+        "model": model or _model(),
+        "thinking": effort or _thinking(),
+    }
     if _supports_json_mode(driver.run_agent):
         kwargs["json_mode"] = True
     try:
@@ -246,8 +293,12 @@ def _write_run_log(tool: str, project_dir: Any, prompt: Optional[str],
         parts.append(f"- tool: {tool}")
         parts.append(f"- project: {project_dir}")
         networked = tool == "reference_verify"
-        log_model = _reference_model() if networked else _model()
-        log_thinking = _reference_thinking() if networked else _thinking()
+        if networked:
+            log_model, log_thinking = _reference_model(), _reference_thinking()
+        elif tool == "paper_verify_math":
+            log_model, log_thinking = _paper_verify_model(), _paper_verify_thinking()
+        else:
+            log_model, log_thinking = _model(), _thinking()
         parts.append(f"- model: {log_model} / thinking: {log_thinking}")
         parts.append(f"- networked: {networked}")
         parts.append(f"- command: {command}")
@@ -1862,7 +1913,7 @@ def paper_verify_math(project: Optional[str] = None,
     verify_error: Optional[str] = None
     verdict: Optional[str] = None
     hints = ""
-    res = _drive(prompt)
+    res = _call_drive(prompt, effort=_paper_verify_thinking(), model=_paper_verify_model())
     if res["status"] != "ok":
         verify_error = res.get("error") or "paper-math verifier Pi call returned non-ok"
         hints = verify_error
