@@ -263,12 +263,19 @@ def build_verifier_command(
     project: Optional[str] = None,
     retry_note: Optional[str] = None,
 ) -> List[str]:
+    home = _agent_home()
+    contract = home / "AGENTS.md"
+    if not contract.exists():
+        contract = _REPO_ROOT / "agents" / "contracts" / "verifier.md"
+    skills = home / ".agents" / "skills"
+    if not skills.exists():
+        skills = _REPO_ROOT / "agents" / "skills" / "verify"
     return harness.build_command(
         harness.VERIFIER_TEXT,
         backend=harness.PI,
         model=_model(),
         thinking=_thinking(),
-        workdir=str(_agent_home()),
+        workdir=str(home),
         prompt=build_prompt(
             run_id=run_id,
             statement=statement,
@@ -277,6 +284,8 @@ def build_verifier_command(
             project=project,
             retry_note=retry_note,
         ),
+        contract_file=str(contract) if contract.exists() else None,
+        skills_dir=str(skills) if skills.exists() else None,
     )
 
 

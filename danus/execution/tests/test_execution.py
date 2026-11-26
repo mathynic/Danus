@@ -179,6 +179,28 @@ def test_do_new_fails_when_required_skills_are_missing(tmp: Path):
             assert "required worker scaffold target is missing" in str(exc)
 
 
+def test_ensure_problem_link_links_when_present_and_preserves_regular_file(tmp: Path):
+    with _project_env(tmp):
+        scaffold.do_new("P", roles="high:1")
+        wl = L.WorkerLayout(L.worker_dir("P", "high"))
+        # No PROBLEM.md yet -> returns False cleanly
+        assert scaffold.ensure_problem_link(wl) is False
+        assert not (wl.dir / "PROBLEM.md").exists()
+        # Once project PROBLEM.md exists, ensure_problem_link creates a valid symlink
+        problem = wl.project_dir / "PROBLEM.md"
+        problem.write_text("# Target theorem\n", encoding="utf-8")
+        assert scaffold.ensure_problem_link(wl) is True
+        link = wl.dir / "PROBLEM.md"
+        assert link.is_symlink() and link.resolve() == problem.resolve()
+        # Idempotent on repeat call
+        assert scaffold.ensure_problem_link(wl) is True
+        # Never clobbers an existing regular file
+        link.unlink()
+        link.write_text("custom", encoding="utf-8")
+        assert scaffold.ensure_problem_link(wl) is False
+        assert link.read_text(encoding="utf-8") == "custom"
+
+
 # --- loop helpers (pure) --------------------------------------------------- #
 
 def test_parse_last_fact_id(tmp: Path):

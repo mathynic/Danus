@@ -48,6 +48,8 @@ from .roles import tools_for
 
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _VERIFY_RUN_ID_RE = re.compile(r"\b(\d{8}T\d{6}Z_[0-9a-f]{12}(?:_\d+)?)\b", re.IGNORECASE)
+# Global-memory channels reserved for main-agent strategy or verifier tracing.
+_WORKER_FORBIDDEN_GM_KINDS = frozenset({"master_guidance", "elaboration", "verification"})
 
 
 # --------------------------------------------------------------------------- #
@@ -68,13 +70,25 @@ def _role() -> str:
 def _project(project: Optional[str] = None) -> Path:
     """Resolve the project dir to operate on.
 
-    ``project`` (the main agent's per-call selector) wins: it names a project
-    under ``DANUS_AGENTS_ROOT`` (``<root>/<project>``), so one session can touch
-    several projects. With no ``project`` we fall back to ``DANUS_PROJECT_DIR``
-    (a worker is always pinned this way). The name is validated to a single path
-    segment — no ``/`` or ``..`` — so it can never escape the agents root."""
+    Workers (``DANUS_ROLE=worker``) are strictly pinned to ``DANUS_PROJECT_DIR``
+    even when ``DANUS_AGENTS_ROOT`` is inherited in the environment: passing a
+    different ``project`` name is rejected rather than crossing project
+    boundaries.
+
+    For non-worker roles (``main``/``all``), ``project`` selects
+    ``<DANUS_AGENTS_ROOT>/<project>`` (validated to a single path segment).
+    """
     agents_root = os.environ.get("DANUS_AGENTS_ROOT", "")
     project_dir = os.environ.get("DANUS_PROJECT_DIR", "")
+    if _role() == "worker":
+        if not project_dir:
+            raise RuntimeError("DANUS_PROJECT_DIR is not set for worker role")
+        pinned = Path(project_dir)
+        if project and project != pinned.name:
+            raise RuntimeError(
+                f"worker role is pinned to project {pinned.name!r}; cannot target {project!r}"
+            )
+        return pinned
     if project:
         if not agents_root:
             raise RuntimeError("DANUS_AGENTS_ROOT is not set; cannot resolve a project by name")
@@ -315,11 +329,17 @@ def gm_add(
 ) -> Dict[str, Any]:
     """Publish a finding to shared global memory (claim + evidence). Verifiable
     kinds (conclusion/example/counterexample/proof_attempt) require explicit
-    evidence; judgments (plan/direction/obstacle/master_guidance/elaboration) do
-    not. Define your symbols in ``glossary`` and reuse project terminology.
+    evidence; judgments (plan/direction/obstacle/dead_end/master_guidance/elaboration)
+    do not. Define your symbols in ``glossary`` and reuse project terminology.
 
     Main agent: pass ``project`` to target one of several projects by name;
-    workers omit it (pinned to their own project)."""
+    workers omit it (pinned to their own project) and cannot publish reserved
+    channels (``master_guidance``, ``elaboration``, ``verification``)."""
+    if _role() == "worker" and kind in _WORKER_FORBIDDEN_GM_KINDS:
+        raise ValueError(
+            f"worker role cannot publish global_memory kind {kind!r}; "
+            "reserved for main-agent strategy or verifier tracing"
+        )
     entry_id = _gm(project).append(
         kind, claim=claim, evidence=evidence, author=_author(),
         verifiable=verifiable, glossary=glossary, links=links,

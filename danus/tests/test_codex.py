@@ -177,6 +177,7 @@ def test_pi_worker_command_is_fresh_json_and_explicit_extension():
     )
     assert cmd == [
         "/x/pi", "--mode", "json", "--print", "--no-session", "--approve",
+        "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes",
         "--no-extensions", "--extension", "/repo/danus-tools/index.ts",
         "--extension", "/repo/web-search/index.ts",
         "--model", "local/qwen", "--thinking", "low", "continue",

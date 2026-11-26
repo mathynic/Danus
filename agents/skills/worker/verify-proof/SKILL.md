@@ -29,15 +29,17 @@ Do **not** build on an unverified finding from global memory. A `conclusion` /
 `example` / `counterexample` there is awareness, not a brick — re-derive it as a
 self-contained statement+proof and submit it before relying on it.
 
-## Computational evidence
+## Short computational sanity checks
 
-When a claim is checkable by a program, perform the check with an available
-local tool such as Python, MSVC, or another appropriate executable before
-submitting it. Record the exact command or source, inputs and search bound,
-tool/version when available, exit status, and relevant output in the proof or
-evidence. A bounded computation proves only the stated bounded result; it does
-not replace a proof of an unrestricted theorem. Do not rely on hand-computed
-examples when a deterministic check is available.
+When a small claim (such as an algebraic identity or a small concrete base case /
+counterexample) is checkable quickly, you may run a brief exact local check
+(e.g., a short Python script finishing in a few seconds, kept inside
+`local_memory/scratch/`). Record the exact command or source, inputs and bound,
+exit status, and relevant output in the proof or evidence. A bounded check
+proves only the stated bounded case — never an unrestricted theorem — and
+CPU-intensive brute-force sweeps or multi-file search campaigns are forbidden by
+the worker contract. Do not rely on hand arithmetic for small concrete examples
+when a brief exact check is available.
 
 ## Before you submit — write an "ugly-proof" fact
 
@@ -68,14 +70,15 @@ Concretely, before you submit:
   an explicit range.**
 - **No handwave** ("obviously", "easy to see", "routine", "analogously",
   "by some classical argument") and **no chart-position references** ("as above").
-- **Avoid duplicates.** `gm_search` the fact graph / global memory (or read
-  `fact_graph/facts/`) for an existing fact with the same statement; if one
-  exists, cite its `fact_id` instead of re-proving it.
+- **Avoid duplicates.** Call `fact_search` (and `fact_open` on hits) — plus
+  `gm_search` — to check for an existing verified fact with the same statement;
+  if one exists, cite its `fact_id` instead of re-proving it.
 
 ## Submit and repair
 
-Call `fact_submit(statement, proof, predecessors=[...], glossary_introduces={...})`.
-Read the result:
+Call `fact_submit(statement, proof, predecessors=[...], glossary_introduces={...}, external_refs=[...])`
+(pass `external_refs` whenever the proof cites an external published result,
+grounded via `search_arxiv_theorems` or `read_paper_source`). Read the result:
 
 - `verdict: "correct", accepted: true` — the proof passed. Check `fact_written`;
   when it is true, **cite `fact_id`** downstream.
@@ -111,6 +114,7 @@ and carries no such mathematical information. A non-verifier opinion (including
 
 ## Tools
 
-- `fact_submit` (the only path to verify a result and write a fact)
-- `gm_search` (check for an existing fact before submitting; read others' verification outcomes)
-- the fact graph is read directly (`fact_graph/facts/`, `glossary.json`)
+- `fact_submit` (the only path to verify a result and write a fact; pass `external_refs` for cited external literature)
+- `fact_search` and `fact_open` (check for existing verified facts before submitting; inspect predecessors verbatim)
+- `gm_search` (read siblings' `verification` outcomes and shared findings)
+- `read_paper_source` (verify exact external theorem statements/hypotheses before submitting `external_refs`)

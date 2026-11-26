@@ -4,22 +4,25 @@ Launched detached by ``danus start`` (``python -m danus.execution <worker_dir>``
 Self-contained. Each round runs ONE fresh Pi session
 whose internal control loop (worker.md + the worker skills) drives toward a full
 verified result — a round is *continue solving from persisted memory*, NOT one
-increment. The round ends when codex's session ends (its stopping rule, the
+increment. The round ends when Pi's session ends (its stopping rule, the
 per-round hard timeout, or it bails); the loop then relaunches a fresh session
 that resumes from memory. Stops on the ``.stop`` flag (graceful, at a round
 boundary), the project deadline, or a round backstop.
 
 Config:
   - harness binary resolved via the shared ``danus.harness`` launcher
-    (``DANUS_CODEX_BIN`` / ``CODEX_BIN`` alias / PATH);
+    (``DANUS_PI_BIN`` / wrapper / PATH);
   - all config read at CALL time from env (matches core/gateway/verify).
 
 Env (all optional; tests inject these):
-  DANUS_CODEX_BIN            codex binary (default "codex")
+  DANUS_PI_BIN               Pi binary (default repo wrapper ``bin/pi``)
   DANUS_ROUND_BEAT           seconds to sleep between rounds (default 5)
   DANUS_ROUND_HARD_TIMEOUT   per-round hard timeout, seconds (default 14400 = 4h)
   DANUS_MAX_ROUNDS           round backstop, 0 = unlimited (default 0)
   DANUS_MAX_CONSEC_FAILURES  bail after this many consecutive failed rounds (default 5)
+  DANUS_ERROR_BACKOFF_MAX    max backoff sleep (s) after failed rounds (default 300)
+  DANUS_IDLE_BACKOFF_MAX     max backoff sleep (s) after idle spin rounds (default 300)
+  DANUS_LOG_COMPACT          "1" (default) strips streaming/duplicate Pi JSONL events
 """
 
 from __future__ import annotations
@@ -32,12 +35,20 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 from . import layout as L
+from . import scaffold as S
 from danus import harness
 
 _FACT_ID_CHARS = frozenset("0123456789abcdef")
+_COMPACT_DROP_TYPES = frozenset({
+    "message_update",
+    "message_start",
+    "turn_end",
+    "agent_end",
+})
+_TERMINAL_ERROR_STOPS = frozenset({"error", "aborted"})
 
 
 # --- the per-round prompt (continuation semantics; see worker.md) ----------- #
@@ -46,24 +57,25 @@ def kickoff(project: str, worker: str) -> str:
     return (
         f"You are worker '{worker}' on project '{project}'. Continue solving the "
         f"problem (this is a continuation round, not a fresh start).\n"
-        f"1. Read TASK.md — your current assignment (which direction/subgoal is yours).\n"
-        f"2. Follow AGENTS.md (worker.md) exactly — your standing contract (the adaptive "
-        f"control loop, memory discipline, the fact_submit gate). Drive toward a full "
-        f"verified result.\n"
-        f"3. Resume from state: gm_search relevant findings + dead ends, read the fact "
-        f"graph and the latest master_guidance — DO NOT restart from zero; build on what "
-        f"is already there.\n"
-        f"4. Keep going: assess -> pick skills adaptively -> act -> persist, repeatedly. "
-        f"An open problem is not a reason to stop. Do NOT finalize prematurely.\n"
-        f"5. Persist as you go: rough progress to local memory; shareable findings via "
-        f"gm_add; any verified result via fact_submit."
+        f"1. Read TASK.md and PROBLEM.md inside your workspace — your current "
+        f"assignment and the fixed problem statement.\n"
+        f"2. Follow your worker contract (AGENTS.md / worker.md) exactly — the "
+        f"adaptive control loop, memory discipline, workspace boundary, and the "
+        f"fact_submit gate. Drive toward a full verified result.\n"
+        f"3. Resume from shared state via MCP tools: gm_search relevant findings, "
+        f"dead ends, and the latest master_guidance; use fact_search and fact_open "
+        f"for verified facts — DO NOT traverse parent directories to read shared "
+        f"stores directly and DO NOT restart from zero.\n"
+        f"4. Keep going: assess -> pick worker skills adaptively -> act -> persist, "
+        f"repeatedly. Keep any short sanity-check scratch scripts inside "
+        f"local_memory/scratch/. An open problem is not a reason to stop; however, "
+        f"if TASK.md is already completely discharged by active verified facts and "
+        f"no new guidance has arrived, verify once and end the round cleanly "
+        f"without spamming gm_add.\n"
+        f"5. Persist as you go: rough progress to local_memory/; shareable findings "
+        f"via gm_add (never master_guidance/elaboration/verification); any verified "
+        f"result via fact_submit."
     )
-
-
-# --- config (read at call time) -------------------------------------------- #
-
-# binary + model/effort defaults are resolved via the shared danus.harness
-# launcher (DANUS_CODEX_BIN / DANUS_CODEX_MODEL / DANUS_CODEX_EFFORT).
 
 
 # --- small helpers --------------------------------------------------------- #
@@ -123,49 +135,185 @@ def _deadline_passed(project_dir: Path) -> bool:
         return False
 
 
+def _find_fact_id(value: Any) -> Optional[str]:
+    if isinstance(value, dict):
+        if value.get("accepted") is False:
+            return None
+        candidate = value.get("fact_id")
+        if (isinstance(candidate, str) and len(candidate) == 16
+                and all(c in _FACT_ID_CHARS for c in candidate)):
+            return candidate
+        for nested in value.values():
+            found = _find_fact_id(nested)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for nested in value:
+            found = _find_fact_id(nested)
+            if found:
+                return found
+    elif isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        if decoded != value:
+            return _find_fact_id(decoded)
+    return None
+
+
+def _analyze_round_log(log_path: Path) -> Dict[str, Any]:
+    """Stream-parse a Pi JSONL round log for fact_id, stopReason, errors, and progress."""
+    last_fact_id: Optional[str] = None
+    final_stop_reason: Optional[str] = None
+    last_error: Optional[str] = None
+    assistant_messages = 0
+    had_progress = False
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                etype = event.get("type")
+                if etype == "tool_execution_end" and event.get("isError") is False:
+                    tool_name = event.get("toolName")
+                    if tool_name in ("fact_submit", "gm_add"):
+                        had_progress = True
+                    if tool_name == "fact_submit":
+                        last_fact_id = _find_fact_id(event.get("result")) or last_fact_id
+                elif etype == "message_end":
+                    msg = event.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        assistant_messages += 1
+                        sr = msg.get("stopReason")
+                        if isinstance(sr, str) and sr:
+                            final_stop_reason = sr
+                        if sr in _TERMINAL_ERROR_STOPS:
+                            err = msg.get("errorMessage") or sr
+                            last_error = " ".join(str(err).split())[:300]
+                        elif sr == "stop":
+                            last_error = None
+    except OSError:
+        pass
+    return {
+        "last_fact_id": last_fact_id,
+        "final_stop_reason": final_stop_reason,
+        "last_error": last_error,
+        "assistant_messages": assistant_messages,
+        "had_progress": had_progress,
+    }
+
+
 def _parse_last_fact_id(log_path: Path) -> Optional[str]:
     """Read Pi JSONL and accept IDs only from successful fact_submit results."""
+    return _analyze_round_log(log_path)["last_fact_id"]
 
-    def find_fact_id(value) -> Optional[str]:
-        if isinstance(value, dict):
-            candidate = value.get("fact_id")
-            if (isinstance(candidate, str) and len(candidate) == 16
-                    and all(c in _FACT_ID_CHARS for c in candidate)):
-                return candidate
-            for nested in value.values():
-                found = find_fact_id(nested)
-                if found:
-                    return found
-        elif isinstance(value, list):
-            for nested in value:
-                found = find_fact_id(nested)
-                if found:
-                    return found
-        elif isinstance(value, str):
-            try:
-                decoded = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
-                return None
-            if decoded != value:
-                return find_fact_id(decoded)
-        return None
 
+def _compact_round_log(log_path: Path) -> bool:
+    """Strip streaming delta and duplicate full-history JSONL events in place.
+
+    Preserves ``session``, ``agent_start``, ``turn_start``, ``message_end``,
+    ``tool_execution_start``, ``tool_execution_end``, error events, and any
+    non-JSON lines. Cuts Pi round-log size by ~80-90% without losing audit data.
+    """
+    flag = os.environ.get("DANUS_LOG_COMPACT", "1").strip().lower()
+    if flag in ("0", "false", "no", "off") or not log_path.is_file():
+        return False
+    tmp = log_path.with_suffix(log_path.suffix + ".compact.tmp")
+    dropped = 0
     try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with (open(log_path, "r", encoding="utf-8", errors="replace") as src,
+              open(tmp, "w", encoding="utf-8") as dst):
+            for line in src:
+                drop = False
+                if line.startswith("{"):
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        event = None
+                    if isinstance(event, dict) and event.get("type") in _COMPACT_DROP_TYPES:
+                        drop = True
+                if drop:
+                    dropped += 1
+                else:
+                    dst.write(line)
+        if dropped > 0:
+            os.replace(tmp, log_path)
+            return True
+        tmp.unlink(missing_ok=True)
+        return False
     except OSError:
-        return None
-    last = None
-    for line in lines:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+def _stat_sig(path: Path) -> Tuple[int, int]:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
+
+def _work_fingerprint(wl: L.WorkerLayout) -> Tuple[Any, ...]:
+    """Cheap filesystem fingerprint of inputs that should wake an idle worker."""
+    facts_dir = wl.project_dir / "fact_graph" / "facts"
+    fact_count = 0
+    try:
+        if facts_dir.is_dir():
+            fact_count = sum(1 for p in facts_dir.iterdir() if p.suffix == ".md")
+    except OSError:
+        fact_count = 0
+    return (
+        _stat_sig(wl.task),
+        _stat_sig(wl.project_dir / "PROBLEM.md"),
+        _stat_sig(wl.project_dir / "global_memory" / "master_guidance.jsonl"),
+        _stat_sig(facts_dir),
+        fact_count,
+    )
+
+
+def _terminate_child(proc: Any, *, force: bool = False) -> None:
+    """Signal the round child's process group when available, else the child."""
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" and isinstance(pid, int) and pid > 0 and hasattr(os, "killpg"):
+        sig = signal.SIGKILL if force else signal.SIGTERM
         try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if (isinstance(event, dict)
-                and event.get("type") == "tool_execution_end"
-                and event.get("toolName") == "fact_submit"
-                and event.get("isError") is False):
-            last = find_fact_id(event.get("result")) or last
-    return last
+            os.killpg(pid, sig)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    if force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+
+def _sleep_interruptible(
+    seconds: float,
+    wl: L.WorkerLayout,
+    project_dir: Path,
+    wake_fp: Optional[Tuple[Any, ...]] = None,
+) -> None:
+    """Sleep in <=1s slices so .stop, deadline, or new task/guidance wakes fast."""
+    if seconds <= 0:
+        return
+    end = time.monotonic() + seconds
+    while True:
+        if wl.stop.exists() or _deadline_passed(project_dir):
+            return
+        if wake_fp is not None and _work_fingerprint(wl) != wake_fp:
+            return
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return
+        time.sleep(min(1.0, rem))
 
 
 # --- one round ------------------------------------------------------------- #
@@ -175,6 +323,21 @@ class _Child:
     proc: "subprocess.Popen | None" = None
 
 
+def _resolve_worker_assets(wl: L.WorkerLayout) -> Tuple[Optional[str], Optional[str]]:
+    contract = wl.dir / "AGENTS.md"
+    if not contract.exists():
+        fallback = L.worker_md()
+        contract = fallback if fallback.exists() else contract
+    skills = wl.dir / ".agents" / "skills"
+    if not skills.exists():
+        fallback_skills = L.worker_skills_dir()
+        skills = fallback_skills if fallback_skills.exists() else skills
+    return (
+        str(contract) if contract.exists() else None,
+        str(skills) if skills.exists() else None,
+    )
+
+
 def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
               hard_timeout: int) -> int:
     """Exec one Pi continuation session. Returns Pi's rc, 124 on
@@ -182,6 +345,7 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
     missing."""
     wdir = wl.dir
     pi_bin = harness.resolve_binary(harness.PI)
+    contract_file, skills_dir = _resolve_worker_assets(wl)
     cmd = harness.build_command(
         harness.WORKER_JSON,
         backend=harness.PI,
@@ -190,6 +354,8 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
         thinking=role.get("THINKING") or role.get("REASONING_EFFORT", "high"),
         workdir=str(wdir),
         prompt=prompt,
+        contract_file=contract_file,
+        skills_dir=skills_dir,
     )
     diagnostic_path = log_path.with_suffix(".stderr.log")
     env = harness.subprocess_environment(pi_bin)
@@ -199,13 +365,18 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
         "DANUS_PROJECT_DIR": str(wl.project_dir),
         "DANUS_AUTHOR": role.get("DANUS_AUTHOR") or wl.name,
     })
+    popen_kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "cwd": str(wdir),
+        "env": env,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
     with (open(log_path, "w", encoding="utf-8") as logf,
           open(diagnostic_path, "w", encoding="utf-8") as errf):
         try:
             _Child.proc = subprocess.Popen(
-                cmd, stdout=logf, stderr=errf,
-                stdin=subprocess.DEVNULL, cwd=str(wdir),
-                env=env,
+                cmd, stdout=logf, stderr=errf, **popen_kwargs,
             )
         except FileNotFoundError:
             errf.write(f"[worker_loop] pi binary not found: {cmd[0]}\n")
@@ -213,11 +384,11 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
         try:
             return _Child.proc.wait(timeout=hard_timeout if hard_timeout > 0 else None)
         except subprocess.TimeoutExpired:
-            _Child.proc.terminate()
+            _terminate_child(_Child.proc, force=False)
             try:
                 _Child.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                _Child.proc.kill()
+                _terminate_child(_Child.proc, force=True)
             errf.write(f"[worker_loop] round hard-timeout after {hard_timeout}s\n")
             return 124
         finally:
@@ -263,12 +434,15 @@ def main(worker_dir: str) -> int:
     hard_timeout = int(os.environ.get("DANUS_ROUND_HARD_TIMEOUT", "14400"))
     max_rounds = int(os.environ.get("DANUS_MAX_ROUNDS", "0"))
     max_fail = int(os.environ.get("DANUS_MAX_CONSEC_FAILURES", "5"))
+    error_backoff_max = float(os.environ.get("DANUS_ERROR_BACKOFF_MAX", "300"))
+    idle_backoff_max = float(os.environ.get("DANUS_IDLE_BACKOFF_MAX", "300"))
     wl.logs.mkdir(parents=True, exist_ok=True)
+    S.ensure_problem_link(wl)
     prompt = kickoff(project, worker)
 
     def _on_term(signum, _frame):
         if _Child.proc is not None:
-            _Child.proc.terminate()
+            _terminate_child(_Child.proc, force=False)
         write_status(wl, state="terminated")
         _cleanup_pid(wl)
         sys.exit(0)
@@ -284,6 +458,7 @@ def main(worker_dir: str) -> int:
     rnd = base
     launched = 0
     consec_fail = 0
+    consec_idle = 0
     try:
         while True:
             if wl.stop.exists():
@@ -297,27 +472,71 @@ def main(worker_dir: str) -> int:
                 write_status(wl, state="max_rounds", **identity)
                 break
 
+            S.ensure_problem_link(wl)
+            fp_before = _work_fingerprint(wl)
             rnd += 1
             launched += 1
             log_path = wl.logs / f"round_{rnd}.log"
             write_status(wl, state="running", round=rnd, round_started_at=time.time(), **identity)
             rc = run_round(wl, role, prompt, log_path, hard_timeout)
-            write_status(
-                wl, state="idle", round=rnd, last_round_at=time.time(),
-                last_rc=rc, last_fact_id=_parse_last_fact_id(log_path), **identity,
+            info = _analyze_round_log(log_path)
+            _compact_round_log(log_path)
+            fp_after = _work_fingerprint(wl)
+
+            api_error_round = (
+                rc == 0
+                and info["final_stop_reason"] in _TERMINAL_ERROR_STOPS
+                and not info["had_progress"]
             )
+            round_failed = (rc not in (0, 124)) or api_error_round
+
+            if round_failed:
+                consec_fail += 1
+                consec_idle = 0
+            else:
+                consec_fail = 0
+                if (rc == 0 and info["assistant_messages"] > 0
+                        and not info["had_progress"] and fp_after == fp_before):
+                    consec_idle += 1
+                else:
+                    consec_idle = 0
+
+            status_fields: Dict[str, Any] = {
+                "state": "idle",
+                "round": rnd,
+                "last_round_at": time.time(),
+                "last_rc": rc,
+                "last_stop_reason": info["final_stop_reason"],
+                "last_error": info["last_error"],
+                "consec_fail": consec_fail,
+                "idle_rounds": consec_idle,
+                **identity,
+            }
+            if info["last_fact_id"] is not None:
+                status_fields["last_fact_id"] = info["last_fact_id"]
+            write_status(wl, **status_fields)
 
             if rc == 127:                    # Pi missing — do not spin
                 write_status(wl, state="error", error="pi binary not found", **identity)
                 return 127
-            consec_fail = consec_fail + 1 if rc not in (0, 124) else 0
             if max_fail and consec_fail >= max_fail:
-                write_status(wl, state="error", error=f"{consec_fail} consecutive failed rounds",
-                             **identity)
+                detail = info["last_error"] or f"rc={rc}"
+                write_status(
+                    wl, state="error",
+                    error=f"{consec_fail} consecutive failed rounds ({detail})",
+                    **identity,
+                )
                 return 1
 
             if beat > 0:
-                time.sleep(beat)
+                if consec_fail > 0 and error_backoff_max > 0:
+                    delay = min(error_backoff_max, beat * (2 ** min(consec_fail, 6)))
+                    _sleep_interruptible(delay, wl, project_dir)
+                elif consec_idle >= 2 and idle_backoff_max > 0:
+                    delay = min(idle_backoff_max, beat * (2 ** min(consec_idle - 1, 6)))
+                    _sleep_interruptible(delay, wl, project_dir, wake_fp=fp_after)
+                else:
+                    time.sleep(beat)
     finally:
         _cleanup_pid(wl)
     return 0

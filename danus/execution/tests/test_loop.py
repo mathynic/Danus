@@ -381,12 +381,15 @@ def test_parse_last_fact_id_only_successful_pi_fact_submit(tmp: Path):
 
 def test_run_round_pins_worker_environment_and_separates_stderr(tmp: Path):
     wl = _mk_worker(tmp)
+    (wl.dir / "AGENTS.md").write_text("# contract\n", encoding="utf-8")
+    (wl.dir / ".agents" / "skills").mkdir(parents=True)
     body = (
         "import json, os, sys\n"
         "print(json.dumps({'type':'env','role':os.environ.get('DANUS_ROLE'),"
         "'profile':os.environ.get('DANUS_EXECUTION_PROFILE'),"
         "'project':os.environ.get('DANUS_PROJECT_DIR'),"
-        "'author':os.environ.get('DANUS_AUTHOR')}))\n"
+        "'author':os.environ.get('DANUS_AUTHOR'),"
+        "'argv':sys.argv[1:]}))\n"
         "print('diagnostic-only', file=sys.stderr)\n"
     )
     fake = _write_fake_pi(tmp, body)
@@ -397,10 +400,121 @@ def test_run_round_pins_worker_environment_and_separates_stderr(tmp: Path):
                             "prompt", log, hard_timeout=30)
     assert rc == 0
     event = json.loads(log.read_text())
-    assert event == {"type": "env", "role": "worker", "profile": "worker_json",
-                     "project": str(wl.project_dir), "author": "worker-high"}
+    assert event["role"] == "worker" and event["profile"] == "worker_json"
+    assert event["project"] == str(wl.project_dir) and event["author"] == "worker-high"
+    argv = event["argv"]
+    assert "--no-context-files" in argv and "--no-skills" in argv
+    assert "--append-system-prompt" in argv and str(wl.dir / "AGENTS.md") in argv
+    assert "--skill" in argv and str(wl.dir / ".agents" / "skills") in argv
     assert "diagnostic-only" not in log.read_text()
     assert "diagnostic-only" in log.with_suffix(".stderr.log").read_text()
+
+
+def test_main_api_error_stop_reason_counts_as_failure_and_preserves_last_fact_id(tmp: Path):
+    wl = _mk_worker(tmp)
+    calls = {"n": 0}
+
+    def _round(w, role, prompt, log_path, ht):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # Round 1 submits an accepted fact and stops cleanly
+            events = [
+                {"type": "tool_execution_end", "toolName": "fact_submit", "isError": False,
+                 "result": {"content": [{"type": "text", "text": '{"accepted":true,"fact_id":"0123456789abcdef"}'}]}},
+                {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}},
+            ]
+        else:
+            # Rounds 2 and 3 exit 0 but end with upstream API stopReason="error" and no progress
+            events = [
+                {"type": "message_end", "message": {
+                    "role": "assistant", "stopReason": "error",
+                    "errorMessage": "500: Upstream request failed: Endpoint is unavailable.",
+                }},
+            ]
+        log_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+        return 0
+
+    with _restore_sigterm(), _env(DANUS_ROUND_BEAT="0", DANUS_MAX_CONSEC_FAILURES="2",
+                                  DANUS_MAX_ROUNDS="0"):
+        _patch_run_round(_round)
+        try:
+            rc = loop.main(str(wl.dir))
+        finally:
+            _unpatch_run_round()
+    assert rc == 1
+    assert calls["n"] == 3
+    st = json.loads(wl.status.read_text())
+    assert st["state"] == "error"
+    assert "2 consecutive failed rounds" in st["error"]
+    assert "Upstream request failed" in st["error"]
+    assert st["last_stop_reason"] == "error"
+    # Preserved from round 1 instead of being overwritten with None!
+    assert st["last_fact_id"] == "0123456789abcdef"
+
+
+def test_compact_round_log_strips_streaming_and_duplicates(tmp: Path):
+    log = tmp / "round_1.log"
+    events = [
+        {"type": "session", "id": "s1"},
+        {"type": "message_start", "message": {"role": "assistant", "content": []}},
+        {"type": "message_update", "delta": "token1"},
+        {"type": "message_update", "delta": "token2"},
+        {"type": "tool_execution_start", "toolName": "fact_submit", "args": {}},
+        {"type": "tool_execution_end", "toolName": "fact_submit", "isError": False,
+         "result": {"accepted": True, "fact_id": "abcdef0123456789"}},
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}},
+        {"type": "turn_end", "messages": ["huge"] * 50},
+        {"type": "agent_end", "messages": ["huge"] * 50},
+    ]
+    log.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    before = log.stat().st_size
+    assert loop._compact_round_log(log) is True
+    after = log.stat().st_size
+    assert after < before
+    kept_types = [json.loads(line)["type"] for line in log.read_text(encoding="utf-8").splitlines()]
+    assert kept_types == ["session", "tool_execution_start", "tool_execution_end", "message_end"]
+    assert loop._parse_last_fact_id(log) == "abcdef0123456789"
+
+
+def test_main_idle_backoff_triggers_on_zero_write_spin_and_wakes_on_stop(tmp: Path):
+    wl = _mk_worker(tmp)
+    wl.task.write_text("already done\n", encoding="utf-8")
+    slept = []
+    orig_sleep = time.sleep
+    n = {"i": 0}
+
+    def _idle_round(w, role, prompt, log_path, ht):
+        n["i"] += 1
+        events = [
+            {"type": "tool_execution_end", "toolName": "read", "isError": False, "result": {}},
+            {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}},
+        ]
+        log_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+        return 0
+
+    def _fake_sleep(sec):
+        slept.append(sec)
+        # Wake immediately on the 2nd idle round's interruptible backoff sleep via .stop
+        if n["i"] >= 2:
+            wl.stop.touch()
+
+    time.sleep = _fake_sleep
+    try:
+        with _restore_sigterm(), _env(DANUS_ROUND_BEAT="5", DANUS_IDLE_BACKOFF_MAX="60",
+                                      DANUS_MAX_ROUNDS="5", DANUS_MAX_CONSEC_FAILURES="0"):
+            _patch_run_round(_idle_round)
+            try:
+                rc = loop.main(str(wl.dir))
+            finally:
+                _unpatch_run_round()
+    finally:
+        time.sleep = orig_sleep
+    assert rc == 0
+    assert n["i"] == 2
+    st = json.loads(wl.status.read_text())
+    assert st["state"] == "stopped" and st["idle_rounds"] == 2
+    # Round 1 slept plain beat (5s); round 2 entered interruptible 1s-sliced backoff and stopped fast
+    assert slept[0] == 5 and slept[1] <= 1.0
 
 
 # --- _cleanup_pid: only removes a .pid that points at us ------------------- #

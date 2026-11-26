@@ -59,13 +59,43 @@ def test_pi_verifier_is_fresh_and_read_only():
         prompt="verify",
         extension="/repo/danus-tools/index.ts",
         web_extension="/repo/web-search/index.ts",
+        contract_file="/verify/AGENTS.md",
+        skills_dir="/verify/.agents/skills",
     )
     assert command == [
         "/x/pi", "--mode", "json", "--print", "--no-session", "--approve",
+        "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes",
         "--no-extensions", "--extension", "/repo/danus-tools/index.ts",
         "--extension", "/repo/web-search/index.ts",
+        "--append-system-prompt", "/verify/AGENTS.md",
+        "--skill", "/verify/.agents/skills",
         "--tools", "read,search_arxiv_theorems,read_paper_source,web_search", "--model",
         "local-qwen/verifier", "--thinking", "low", "verify",
+    ]
+
+
+def test_pi_worker_isolates_context_and_skills():
+    command = harness.build_command(
+        harness.WORKER_JSON,
+        backend=harness.PI,
+        binary="/x/pi",
+        model="local-qwen/worker",
+        thinking="high",
+        workdir="/worker",
+        prompt="go",
+        extension="/repo/danus-tools/index.ts",
+        web_extension="/repo/web-search/index.ts",
+        contract_file="/worker/AGENTS.md",
+        skills_dir="/worker/.agents/skills",
+    )
+    assert command == [
+        "/x/pi", "--mode", "json", "--print", "--no-session", "--approve",
+        "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes",
+        "--no-extensions", "--extension", "/repo/danus-tools/index.ts",
+        "--extension", "/repo/web-search/index.ts",
+        "--append-system-prompt", "/worker/AGENTS.md",
+        "--skill", "/worker/.agents/skills",
+        "--model", "local-qwen/worker", "--thinking", "high", "go",
     ]
 
 

@@ -1,4 +1,5 @@
 /** Bridge the existing role-gated Danus stdio MCP servers into Pi tools. */
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -107,6 +108,140 @@ export function verifierReadGuard(
 			`Verifier read blocked for path outside allowed verification scope ('${rawPath}'). ` +
 			"Use the exact absolute paths provided in the prompt (project fact_graph/facts/<id>.md, " +
 			"project fact_graph/glossary.json, or danus/core/glossary_global.json).",
+	};
+}
+
+function resolveRealOrLexical(target: string): string {
+	try {
+		return fs.realpathSync(target);
+	} catch {
+		// Target may not exist yet (e.g. a new file being written); resolve its
+		// nearest existing ancestor to catch symlinked parent directories.
+		const parent = path.dirname(target);
+		if (parent && parent !== target) {
+			try {
+				return path.join(fs.realpathSync(parent), path.basename(target));
+			} catch {
+				return target;
+			}
+		}
+		return target;
+	}
+}
+
+function isSensitiveDanusPath(resolved: string): boolean {
+	const base = path.basename(resolved).toLowerCase();
+	return (
+		base === "operator.md" ||
+		base === "auth.json" ||
+		base === ".danus-initialized" ||
+		base.endsWith(".env") ||
+		resolved.includes(`${path.sep}config${path.sep}`) ||
+		resolved.includes(`${path.sep}runtime${path.sep}pi-agent${path.sep}`) ||
+		resolved.includes(`${path.sep}.git${path.sep}`)
+	);
+}
+
+const WORKER_READONLY_FILES = new Set([
+	"agents.md",
+	"task.md",
+	"problem.md",
+	".role",
+	".pid",
+	".pid.lock",
+	".stop",
+	".status.json",
+]);
+
+/**
+ * Enforce workspace and project boundaries for `DANUS_ROLE=worker` on built-in
+ * `read`, `write`, and `edit` tools.
+ *
+ * - Blocks sensitive repo/host files (`OPERATOR.md`, `config/*.env`, `auth.json`,
+ *   `.danus-initialized`, `.git/`) everywhere.
+ * - Blocks sibling workers' homes and other projects.
+ * - Confines `write`/`edit` strictly to the worker's own workspace (`cwd`) and
+ *   protects read-only control/contract files (`AGENTS.md`, `TASK.md`,
+ *   `PROBLEM.md`, `.role`, `.status.json`, etc.).
+ * - Allows `read` only within the worker's own home, its project's `PROBLEM.md`
+ *   and `fact_graph/`, worker contract/skills, and `glossary_global.json`.
+ */
+export function workerPathGuard(
+	event: ToolCallEvent,
+	role: DanusRole,
+	repoRoot: string = REPO_ROOT,
+	env: NodeJS.ProcessEnv = process.env,
+	cwd: string = process.cwd(),
+): ToolCallDecision {
+	if (role !== "worker") return undefined;
+	const tool = event.toolName;
+	if (tool !== "read" && tool !== "write" && tool !== "edit") return undefined;
+	const rawPath = event.input?.path ?? event.input?.file_path;
+	if (typeof rawPath !== "string" || !rawPath.trim()) return undefined;
+
+	const workerRoot = path.resolve(cwd);
+	const workerReal = resolveRealOrLexical(workerRoot);
+	const lexical = path.resolve(workerRoot, rawPath.trim());
+	const real = resolveRealOrLexical(lexical);
+
+	if (isSensitiveDanusPath(lexical) || isSensitiveDanusPath(real)) {
+		return {
+			block: true,
+			reason:
+				`Worker ${tool} blocked for sensitive path '${rawPath}'. ` +
+				"Stay inside your worker workspace and use Danus MCP tools for shared project state.",
+		};
+	}
+
+	const projectDir = env.DANUS_PROJECT_DIR
+		? path.resolve(env.DANUS_PROJECT_DIR)
+		: path.resolve(workerRoot, "..", "..");
+	const projectReal = resolveRealOrLexical(projectDir);
+
+	if (tool === "write" || tool === "edit") {
+		if (!isWithin(lexical, workerRoot) || !isWithin(real, workerReal)) {
+			return {
+				block: true,
+				reason:
+					`Worker ${tool} blocked outside worker workspace ('${rawPath}'). ` +
+					"Write only inside your own worker directory (prefer local_memory/ or local_memory/scratch/).",
+			};
+		}
+		const relToWorker = path.relative(workerRoot, lexical);
+		if (!relToWorker.includes(path.sep) && WORKER_READONLY_FILES.has(relToWorker.toLowerCase())) {
+			return {
+				block: true,
+				reason:
+					`Worker ${tool} blocked on read-only workspace control/contract file '${rawPath}'.`,
+			};
+		}
+		return undefined;
+	}
+
+	// tool === "read": allow worker workspace, worker contract/skills, global
+	// glossary, and this project's PROBLEM.md / fact_graph/. Block sibling
+	// workers, other projects, global_memory raw files, and repo internals.
+	const allowedReadRoots = [
+		workerRoot,
+		workerReal,
+		path.resolve(projectDir, "PROBLEM.md"),
+		path.resolve(projectReal, "PROBLEM.md"),
+		path.resolve(projectDir, "fact_graph"),
+		path.resolve(projectReal, "fact_graph"),
+		path.resolve(repoRoot, "agents/contracts/worker.md"),
+		path.resolve(repoRoot, "agents/skills/worker"),
+		path.resolve(repoRoot, "danus/core/glossary_global.json"),
+	];
+	if (env.DANUS_WORKER_CONTRACT) allowedReadRoots.push(path.resolve(env.DANUS_WORKER_CONTRACT));
+	if (env.DANUS_WORKER_SKILLS) allowedReadRoots.push(path.resolve(env.DANUS_WORKER_SKILLS));
+
+	const allowed = allowedReadRoots.some((root) => isWithin(real, root));
+	if (allowed) return undefined;
+	return {
+		block: true,
+		reason:
+			`Worker read blocked outside allowed scope ('${rawPath}'). ` +
+			"Read TASK.md, PROBLEM.md, local_memory/, or worker skills; use gm_search / fact_search / fact_open for shared project state.",
 	};
 }
 
@@ -457,7 +592,9 @@ export default async function danusTools(pi: PiApi): Promise<void> {
 	}
 	const available = new Set(bridge.toolNames());
 	pi.on("tool_call", (event) =>
-		verifierReadGuard(event, config.role) ?? pdfReadGuard(event, available),
+		verifierReadGuard(event, config.role) ??
+		workerPathGuard(event, config.role, REPO_ROOT, config.env) ??
+		pdfReadGuard(event, available),
 	);
 	pi.on("session_shutdown", async () => bridge.close());
 }

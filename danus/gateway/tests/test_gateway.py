@@ -535,6 +535,53 @@ def test_project_resolution_by_name_and_validation():
                 pass
 
 
+def test_worker_project_pinning_and_reserved_gm_kinds():
+    with tempfile.TemporaryDirectory() as root:
+        proj_a = Path(root) / "proj_a"
+        proj_b = Path(root) / "proj_b"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        with _env(
+            DANUS_ROLE="worker",
+            DANUS_AGENTS_ROOT=root,
+            DANUS_PROJECT_DIR=str(proj_a),
+            DANUS_AUTHOR="high",
+        ):
+            # Worker can omit project or name its own pinned project
+            assert server._project(None) == proj_a
+            assert server._project("proj_a") == proj_a
+            # Worker cannot target a sibling project even when DANUS_AGENTS_ROOT is set
+            try:
+                server.gm_search("anything", project="proj_b")
+                assert False, "worker must not query another project"
+            except RuntimeError as exc:
+                assert "pinned to project 'proj_a'" in str(exc)
+            try:
+                server.gm_add("conclusion", claim="x", evidence="pf", project="proj_b")
+                assert False, "worker must not write into another project"
+            except RuntimeError as exc:
+                assert "pinned to project 'proj_a'" in str(exc)
+            # Worker cannot publish reserved global-memory kinds
+            for reserved in ("master_guidance", "elaboration", "verification"):
+                try:
+                    server.gm_add(reserved, claim="forged", evidence="none")
+                    assert False, f"worker must not publish {reserved}"
+                except ValueError as exc:
+                    assert reserved in str(exc)
+            # Worker CAN publish normal kinds into its own project
+            out = server.gm_add("conclusion", claim="valid finding", evidence="proof")
+            assert out["kind"] == "conclusion" and out["id"]
+        # Main role can still publish master_guidance / elaboration into any project
+        with _env(
+            DANUS_ROLE="main",
+            DANUS_AGENTS_ROOT=root,
+            DANUS_PROJECT_DIR=None,
+            DANUS_AUTHOR="main_agent",
+        ):
+            out = server.gm_add("elaboration", claim="synth", evidence="", project="proj_b")
+            assert out["kind"] == "elaboration"
+
+
 def test_main_module_builds_and_runs():
     # `python -m danus.gateway` builds an app from DANUS_ROLE and calls .run();
     # stub FastMCP.run so no stdio server actually starts.

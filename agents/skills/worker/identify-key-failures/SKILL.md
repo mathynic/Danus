@@ -11,10 +11,10 @@ Use this skill to turn many failed attempts into reusable guidance for the next 
 
 Read:
 
-- the failed decomposition plans
-- direct-proving stuck points
-- existing `failed_paths`
-- relevant `counterexamples` and `toy_examples`
+- the failed decomposition plans (`plan` findings)
+- direct-proving stuck points (`proof_attempt` / `obstacle` findings)
+- existing `dead_end` findings
+- relevant `counterexample` and `example` findings
 
 ## Procedure
 
@@ -26,8 +26,8 @@ Read:
    - search gaps or missing background facts
 4. Summarize what the failures suggest for the next generation of decomposition plans.
 5. When all current decomposition plans have failed and no pattern is leading anywhere, publish the synthesized `dead_end` (below): the main agent reads it and consults for a fresh missing-mechanism or alternative direction (delivered as `master_guidance`), which the next planning round picks up.
-6. Save the synthesized failure knowledge to `failed_paths` so later planning skills can use it.
-7. After recording the failure synthesis, return control to `$propose-subgoal-decomposition-plans`.
+6. Save the synthesized failure knowledge as a `dead_end` finding via `gm_add` so later planning rounds and siblings can use it.
+7. After recording the failure synthesis, return control to `propose-subgoal-decomposition-plans`.
 
 ## Output Contract
 

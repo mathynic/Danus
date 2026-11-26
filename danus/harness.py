@@ -171,24 +171,43 @@ def pi_worker_command(
     *,
     extension: Optional[str] = None,
     web_extension: Optional[str] = None,
+    contract_file: Optional[str] = None,
+    skills_dir: Optional[str] = None,
 ) -> List[str]:
-    """Build one fresh, non-interactive Pi worker round."""
+    """Build one fresh, non-interactive Pi worker round.
+
+    Context-file, skill, prompt-template, and theme auto-discovery are disabled
+    so Pi never walks upward to inherit the repo-root main-agent ``AGENTS.md``
+    or main-agent ``.agents/skills/``. When ``contract_file`` / ``skills_dir``
+    are provided they are loaded explicitly.
+    """
 
     default_web = pi_web_extension_path()
     web = web_extension or default_web
-    return [
+    command = [
         binary,
         "--mode", "json",
         "--print",
         "--no-session",
         "--approve",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
         "--no-extensions",
         "--extension", extension or pi_extension_path(),
         *(["--extension", web] if web else []),
+    ]
+    if contract_file:
+        command.extend(["--append-system-prompt", contract_file])
+    if skills_dir:
+        command.extend(["--skill", skills_dir])
+    command.extend([
         "--model", model,
         "--thinking", thinking,
         prompt,
-    ]
+    ])
+    return command
 
 
 def pi_verifier_command(
@@ -199,25 +218,43 @@ def pi_verifier_command(
     *,
     extension: Optional[str] = None,
     web_extension: Optional[str] = None,
+    contract_file: Optional[str] = None,
+    skills_dir: Optional[str] = None,
 ) -> List[str]:
-    """Build one cold, least-privilege Pi proof-verification call."""
+    """Build one cold, least-privilege Pi proof-verification call.
+
+    Auto-discovery of ancestor ``AGENTS.md`` and ``.agents/skills/`` is
+    disabled so verifiers never inherit the repo-root main-agent contract or
+    main-agent skills.
+    """
 
     default_web = pi_web_extension_path()
     web = web_extension or default_web
-    return [
+    command = [
         binary,
         "--mode", "json",
         "--print",
         "--no-session",
         "--approve",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
         "--no-extensions",
         "--extension", extension or pi_extension_path(),
         *(["--extension", web] if web else []),
+    ]
+    if contract_file:
+        command.extend(["--append-system-prompt", contract_file])
+    if skills_dir:
+        command.extend(["--skill", skills_dir])
+    command.extend([
         "--tools", "read,search_arxiv_theorems,read_paper_source" + (",web_search" if web else ""),
         "--model", model,
         "--thinking", thinking,
         prompt,
-    ]
+    ])
+    return command
 
 
 def pi_author_offline_command(
@@ -353,6 +390,8 @@ def build_command(
     extension: Optional[str] = None,
     web_extension: Optional[str] = None,
     json_mode: bool = False,
+    contract_file: Optional[str] = None,
+    skills_dir: Optional[str] = None,
 ) -> List[str]:
     """Build a harness command for one explicit execution profile.
 
@@ -376,6 +415,7 @@ def build_command(
                 resolved_binary, resolved_model, resolved_thinking,
                 _required(prompt, "prompt", profile), extension=extension,
                 web_extension=web_extension,
+                contract_file=contract_file, skills_dir=skills_dir,
             )
         if profile == VERIFIER_TEXT:
             _required(workdir, "workdir", profile)
@@ -383,6 +423,7 @@ def build_command(
                 resolved_binary, resolved_model, resolved_thinking,
                 _required(prompt, "prompt", profile), extension=extension,
                 web_extension=web_extension,
+                contract_file=contract_file, skills_dir=skills_dir,
             )
         if profile == AUTHOR_OFFLINE_TEXT:
             return pi_author_offline_command(

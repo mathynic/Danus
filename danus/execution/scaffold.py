@@ -74,6 +74,34 @@ def _role_values(path: Path) -> Dict[str, str]:
     return values
 
 
+def ensure_problem_link(wl: "L.WorkerLayout") -> bool:
+    """Link the project's ``PROBLEM.md`` into the worker home when it exists.
+
+    Workers can then read ``PROBLEM.md`` directly inside their workspace
+    without traversing parent directories. Never overwrites a regular file;
+    returns True if a symlink is present and valid after the call.
+    """
+    target = wl.project_dir / "PROBLEM.md"
+    if not target.is_file():
+        return False
+    link = wl.dir / "PROBLEM.md"
+    resolved_target = target.resolve()
+    if link.is_symlink():
+        try:
+            if link.resolve(strict=True) == resolved_target:
+                return True
+        except OSError:
+            pass
+        link.unlink(missing_ok=True)
+    elif link.exists():
+        return False
+    try:
+        os.symlink(resolved_target, link)
+        return True
+    except OSError:
+        return False
+
+
 def upgrade_worker_home(wl: "L.WorkerLayout") -> Dict[str, object]:
     """Make an existing worker home Pi-ready without touching truth or memory.
 
@@ -86,6 +114,7 @@ def upgrade_worker_home(wl: "L.WorkerLayout") -> Dict[str, object]:
     wl.logs.mkdir(exist_ok=True)
     symlink(L.worker_md(), wl.dir / "AGENTS.md")
     symlink(L.worker_skills_dir(), wl.dir / ".agents" / "skills")
+    ensure_problem_link(wl)
     values = _role_values(wl.role)
     changed = False
     if "THINKING" not in values:
@@ -188,6 +217,7 @@ def do_new(project: str, roles: str = "high:3",
         symlink(L.worker_md(), wl.dir / "AGENTS.md")
         (wl.dir / ".agents").mkdir(exist_ok=True)
         symlink(L.worker_skills_dir(), wl.dir / ".agents" / "skills")
+        ensure_problem_link(wl)
 
         atomic_write(wl.task, _TASK_PLACEHOLDER)
         atomic_write(wl.role,

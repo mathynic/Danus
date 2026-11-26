@@ -12,8 +12,8 @@ Use this skill when the agent is stuck in reasoning and needs simpler examples t
 Read:
 
 - current statement/subgoal
-- relevant `immediate_conclusions`
-- relevant `counterexamples` and failed branch notes
+- relevant `conclusion` findings (via `gm_search`) and verified facts (`fact_search` + `fact_open`)
+- relevant `counterexample`, `dead_end`, and `obstacle` notes
 - relevant background/results when available
 
 ## Procedure
@@ -47,9 +47,9 @@ Publish each toy example to global memory with `gm_add` (kind `example`):
 
 - `gm_add` (publish the example finding)
 - `gm_search` (recall related findings)
-- `search_arxiv_theorems` for matching examples/known motifs
-- Codex built-in web search for known example families and standard constructions
-- use `$search-math-results` when broader retrieval is needed
+- `search_arxiv_theorems` and `read_paper_source` for matching examples/known motifs
+- `web_search` (backed by Codex web search by default) for known example families and standard constructions
+- use `search-math-results` when broader retrieval is needed
 
 ## Failure Logging
 

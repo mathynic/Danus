@@ -12,16 +12,18 @@ look, in the three-memory model:
    `events.jsonl` for your prior reasoning and what you already tried.
 2. **Global memory** (shared findings): `gm_search(query, kinds=...)` over the
    swarm's findings. Especially useful kinds:
+   - `master_guidance` — the main agent's latest strategic direction;
    - `dead_end` / `obstacle` — paths that already died (skip them);
    - `verification` — outcomes of others' `fact_submit` (learn from rejections);
    - `conclusion` / `example` / `counterexample` / `plan` — others' results to build on.
-   You can also read the `global_memory/<kind>.jsonl` files directly.
-3. **Fact graph** (verified truth): `fact_search(query)` (BM25 over the verified
-   facts) to find results you can cite or that show your subgoal is already
-   proved — it returns `{fact_id, statement}`; read the full proof from
-   `fact_graph/facts/<fact_id>.md` on a relevant hit, and `fact_graph/glossary.json`
-   to reuse the project's symbol definitions. A proof may build **only** on facts
-   (cite a `fact_id`).
+3. **Fact graph** (verified truth): `fact_search(query)` (hybrid/BM25 over the
+   verified facts) to find results you can cite or that show your subgoal is
+   already proved — it returns `{fact_id, statement}` (plus `search_id`,
+   `glossary_context`, and optional `next_cursor`). If the first page does not
+   cover the subgoal, call `fact_search(query, cursor=next_cursor)` before
+   inventing query variants. Call `fact_open(fact_id=..., search_id=...)` to
+   read the full verified statement and proof verbatim. A proof may build
+   **only** on facts (cite a `fact_id`).
 
 ## Procedure
 
@@ -29,13 +31,14 @@ look, in the three-memory model:
    or search, that overrides default recall. If it recommends specific results or
    directions, raise their priority.
 2. Start with the cheapest relevant source: your own local memory for your
-   context; `gm_search` for the swarm's findings; the fact graph for verified
-   building blocks.
+   context; `gm_search` for the swarm's findings; `fact_search` + `fact_open`
+   for verified building blocks.
 3. Prefer a narrow, targeted query (specific `kinds`, a sharp query string) over
    reading everything.
-4. **Workspace boundary:** stay inside your own working directory and the shared
-   project stores. Do not scan parent directories, other workers' private
-   `local_memory/`, or other projects.
+4. **Workspace boundary:** stay inside your own working directory (`TASK.md`,
+   `PROBLEM.md`, `local_memory/`) and use MCP tools (`gm_search`, `fact_search`,
+   `fact_open`) for shared stores. Do not scan parent directories, other
+   workers' private `local_memory/`, or other projects.
 
 ## Retrieval priority
 
@@ -54,6 +57,6 @@ re-publish others' findings; just use them.
 ## Tools
 
 - `gm_search` (recall shared findings; BM25 over global memory)
-- `fact_search` (recall verified facts; BM25 over the fact graph — novelty + citation lookup)
-- local memory is read directly (no tool — read/grep the files); read a fact's full
-  proof from its `fact_graph/facts/<fact_id>.md` once `fact_search` surfaces it
+- `fact_search` (recall verified facts; supports `cursor`/`next_cursor` pagination and returns `search_id` + `glossary_context`)
+- `fact_open` (open a verified fact's full statement and proof verbatim; pass `search_id` from `fact_search` when available)
+- local memory (`local_memory/notes.jsonl`, `local_memory/events.jsonl`) is read directly as workspace files

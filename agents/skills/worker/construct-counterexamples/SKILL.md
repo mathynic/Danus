@@ -14,8 +14,8 @@ Read:
 - the specific conjecture/claim to test
 - active branch assumptions
 - candidate lemmas/proof steps
-- current `immediate_conclusions` and `toy_examples`
-- previously found counterexamples that can be reused against new claims
+- current `conclusion` and `example` findings (via `gm_search`) plus relevant verified facts (`fact_search` + `fact_open`)
+- previously found `counterexample` findings that can be reused against new claims
 
 ## Procedure
 
@@ -25,7 +25,7 @@ Read:
    - `refuted`: assumptions hold and the claim fails
    - `not_refuted`: no counterexample found yet
    - `inconclusive`: search space unclear or partially explored
-4. If the search produces a concrete example that is informative but is not actually a counterexample, save that example as well in `toy_examples`.
+4. If the search produces a concrete example that is informative but is not actually a counterexample, save that example as well via `gm_add` (kind `example`).
 5. If refuted, store the counterexample for reuse against future claims and mark impacted branches/lemmas as invalid.
 6. If no counterexample is found, treat that only as evidence that the claim may be correct, not as a proof.
 
@@ -72,7 +72,7 @@ Do this whenever the constructed example is useful enough to test future claims 
 
 - `gm_add` (publish counterexample / dead_end / example findings)
 - `gm_search` (recall stored counterexamples to reuse against new claims)
-- Codex built-in web search and `search_arxiv_theorems` to find standard counterexample patterns
+- `search_arxiv_theorems`, `read_paper_source`, and `web_search` (backed by Codex web search by default) to find standard counterexample patterns
 
 ## Failure Logging
 

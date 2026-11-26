@@ -7,6 +7,7 @@ import {
 	pdfReadGuard,
 	resolveExecutionConfig,
 	verifierReadGuard,
+	workerPathGuard,
 	type DanusRole,
 } from "./index.js";
 
@@ -170,6 +171,77 @@ describe("transport adapters", () => {
 		expect(verifierReadGuard(
 			{ toolName: "read", input: { path: `${REPO_ROOT}/OPERATOR.md` } },
 			"main", REPO_ROOT, {}, agentHome,
+		)).toBeUndefined();
+	});
+
+	it("enforces worker workspace and project boundaries on read/write/edit", () => {
+		const projectDir = `${REPO_ROOT}/runtime/projects/demo`;
+		const workerHome = `${projectDir}/workers/high`;
+		const env = { DANUS_PROJECT_DIR: projectDir };
+
+		// Allowed reads inside worker home, own PROBLEM.md, own fact_graph, worker contract/skills
+		for (const ok of [
+			"TASK.md",
+			"PROBLEM.md",
+			"local_memory/notes.jsonl",
+			`${projectDir}/PROBLEM.md`,
+			`${projectDir}/fact_graph/facts/abcd1234abcd1234.md`,
+			`${REPO_ROOT}/agents/contracts/worker.md`,
+			`${REPO_ROOT}/agents/skills/worker/verify-proof/SKILL.md`,
+		]) {
+			expect(
+				workerPathGuard({ toolName: "read", input: { path: ok } }, "worker", REPO_ROOT, env, workerHome),
+				ok,
+			).toBeUndefined();
+		}
+
+		// Allowed writes inside worker local_memory
+		expect(workerPathGuard(
+			{ toolName: "write", input: { path: "local_memory/scratch/check.py" } },
+			"worker", REPO_ROOT, env, workerHome,
+		)).toBeUndefined();
+
+		// Blocked sensitive & out-of-scope reads
+		for (const forbidden of [
+			"../../../..//OPERATOR.md",
+			`${REPO_ROOT}/OPERATOR.md`,
+			`${REPO_ROOT}/config/danus.env`,
+			`${REPO_ROOT}/runtime/pi-agent/auth.json`,
+			`${REPO_ROOT}/runtime/.danus-initialized`,
+			`${projectDir}/workers/high2/local_memory/notes.jsonl`,
+			`${REPO_ROOT}/runtime/projects/other/PROBLEM.md`,
+			`${projectDir}/global_memory/master_guidance.jsonl`,
+			`${REPO_ROOT}/AGENTS.md`,
+		]) {
+			const res = workerPathGuard(
+				{ toolName: "read", input: { path: forbidden } },
+				"worker", REPO_ROOT, env, workerHome,
+			);
+			expect(res?.block, forbidden).toBe(true);
+		}
+
+		// Blocked writes/edits outside worker home or on read-only control/contract files
+		for (const forbiddenWrite of [
+			"TASK.md",
+			"AGENTS.md",
+			"PROBLEM.md",
+			".role",
+			".status.json",
+			"../../PROBLEM.md",
+			`${projectDir}/fact_graph/facts/fake.md`,
+			`${REPO_ROOT}/OPERATOR.md`,
+		]) {
+			const res = workerPathGuard(
+				{ toolName: "edit", input: { path: forbiddenWrite } },
+				"worker", REPO_ROOT, env, workerHome,
+			);
+			expect(res?.block, forbiddenWrite).toBe(true);
+		}
+
+		// Non-worker roles are untouched by workerPathGuard
+		expect(workerPathGuard(
+			{ toolName: "read", input: { path: `${REPO_ROOT}/OPERATOR.md` } },
+			"main", REPO_ROOT, env, workerHome,
 		)).toBeUndefined();
 	});
 });

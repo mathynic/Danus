@@ -12,9 +12,9 @@ Use this skill when the agent has enough context to propose several viable decom
 Read:
 
 - the current target theorem or branch goal
-- relevant `immediate_conclusions`, `toy_examples`, and `counterexamples`
-- relevant `failed_paths` and `branch_states`
-- recent search results and useful references from `events`
+- relevant `conclusion`, `example`, and `counterexample` findings (via `gm_search`) plus verified facts (`fact_search` + `fact_open`)
+- relevant `dead_end`, `obstacle`, and `plan` findings plus `local_memory/notes.jsonl`
+- recent search results and useful references from `local_memory/events.jsonl`
 
 ## Procedure
 
@@ -25,7 +25,7 @@ Read:
    - the ordered subgoals
    - why this plan is plausible given the current information
    - which earlier failures or counterexamples it tries to avoid
-4. Hand each plan to `$direct-proving` for a quick screening pass.
+4. Hand each plan to `direct-proving` for a quick screening pass.
 
 ## Output Contract
 

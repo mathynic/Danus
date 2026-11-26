@@ -51,20 +51,20 @@ Broad and creative search is allowed. Do not restrict yourself to the surface vo
 1. Identify the current `program_stage`, `active_program`, `missing_mechanism`, and `search_mode` before searching.
 2. For non-blocker modes, usually generate searches in multiple layers. In `fresh_orientation`, allow broad object-level, theorem-level, proof-pattern, and theory-pattern queries. In `active_program` and `mature_subproblem`, still allow broad queries, but tie them to the active program or a plausible program shift.
 3. Start with `search_arxiv_theorems`.
-4. When using `search_arxiv_theorems`, phrase the query as a complete mathematical statement whenever possible, but also issue mechanism- and analogy-driven queries when they better target the missing mechanism. Each hit carries `title`, the full verbatim `theorem` text, `arxiv_id`, and the in-paper `theorem_id`; use `arxiv_id` to pull the exact paper.
+4. When using `search_arxiv_theorems`, phrase the query as a complete mathematical statement whenever possible, but also issue mechanism- and analogy-driven queries when they better target the missing mechanism. Each hit carries `title`, the full verbatim `theorem` text, `arxiv_id`, and the in-paper `theorem_id`; use `arxiv_id` with `read_paper_source` to inspect the exact paper.
 5. Inspect the returned items and decide whether they are useful for the current active program.
-6. Do not use broad recursive scans of `downloads/` as a theorem-search engine. If an exact local paper/file is already known or prompt-recommended, read that exact path. Otherwise search externally first. If relevant long-term papers already exist in `downloads/common`, prefer those exact files before re-downloading.
-7. If a genuinely new technical branch is opened (a new class of objects, a new construction regime, or a new body of machinery), then before killing that branch normally do at least one of the following: download and read at least one exact paper about that direction; read an exact local paper already present in `downloads/common` or another exact prompt-recommended path; or explicitly justify why no extra literature layer is needed because the branch has already reduced to a previously audited regime.
-8. External search first is still the default, but once a genuinely new direction is chosen, exact paper download/read is expected before final branch rejection. This rule is about depth of engagement with a new direction: use a small number of exact relevant papers, not no papers and not many-paper rummaging.
-9. Keep all downloaded PDFs and extracted text files organized inside `downloads/` in the current working directory.
-10. If a useful theorem/example/counterexample is found and it comes from a paper, download that paper into the workspace, extract its text, and read the extracted text before relying on the result.
-11. If a useful theorem is found, do not stop at the statement alone. Read the proof of that theorem as well and extract any techniques, constructions, reductions, or proof patterns that may help with the current target statement.
+6. Use `read_paper_source(arxiv_id=..., url=..., or local_path=..., query=...)` to inspect primary sources verbatim (arXiv LaTeX/HTML/PDF or remote PDF/HTML URLs). Do not manually download duplicate PDFs into the workspace or run broad recursive directory scans as a theorem-search engine.
+7. If a genuinely new technical branch is opened (a new class of objects, a new construction regime, or a new body of machinery), then before killing that branch normally do at least one of the following: inspect at least one exact primary paper about that direction via `read_paper_source`; or explicitly justify why no extra literature layer is needed because the branch has already reduced to a previously audited regime.
+8. External search first is still the default, but once a genuinely new direction is chosen, exact primary-source inspection via `read_paper_source` is expected before final branch rejection. This rule is about depth of engagement with a new direction: inspect a small number of exact relevant papers deeply, not none and not unfocused rummaging.
+9. Never open `.pdf` files with built-in `read` (it decodes raw binary); always use `read_paper_source(local_path=..., query=...)` for any workspace-local PDF, and avoid cluttering the worker root directory with downloaded files.
+10. If a useful theorem/example/counterexample is found and it comes from a paper, inspect that paper's exact statement and surrounding context via `read_paper_source` before relying on the result.
+11. If a useful theorem is found, do not stop at the statement alone. Read the proof of that theorem as well (via `read_paper_source` with targeted `query`/`offset`) and extract any techniques, constructions, reductions, or proof patterns that may help with the current target statement.
 12. Expand the definitions and concepts appearing in that theorem using the surrounding context of the paper, and check carefully whether the theorem is actually applicable to the current situation. Be explicit about terminology that may shift across contexts. If the theorem is only a partial result for the current target, also analyze why its method does not prove the full statement — which extra hypotheses it needs, where the proof breaks without them, and what obstruction this reveals (do not merely force the current object to satisfy the extra hypotheses).
 13. Record not only what the theorem says, but also what its proof suggests for the current active program and missing mechanism.
-14. If the theorem search returns no useful information, switch to `web_search` when explicitly available.
-15. Use web search either to look for specific math results or to gather background information, terminology, standard references, canonical constructions/examples/counterexamples, or remote analogies.
-16. If web search reveals a useful paper, again download it, extract its text, and read the relevant extracted text before using it in reasoning.
-17. If web search reveals a useful theorem, also read its proof, expand its local definitions from the paper context, and extract the techniques that look adaptable to the current active program. Apply the same partial-result analysis if the web result is only a partial result.
+14. If the theorem search returns no useful information, switch to `web_search` (backed by Codex web search by default).
+15. Use `web_search` either to look for specific math results or to gather background information, terminology, standard references, canonical constructions/examples/counterexamples, or remote analogies.
+16. If `web_search` reveals a useful paper (by arXiv id or URL), inspect its verbatim text with `read_paper_source` before using it in reasoning.
+17. If `web_search` reveals a useful theorem, also inspect its proof via `read_paper_source`, expand its local definitions from the paper context, and extract the techniques that look adaptable to the current active program. Apply the same partial-result analysis if the web result is only a partial result.
 18. Summarize the most useful findings and explain why they matter for the current proof state.
 19. If a result may later be used in a proof, preserve its full statement and source identifiers (`title`, `authors`, `arxiv_id`, `theorem_id`, year) so downstream proof steps can cite it explicitly — and so it can be passed as a structured `external_refs` entry when the proof that uses it is submitted via `fact_submit`.
 
@@ -144,9 +144,10 @@ proof step that cites it, with its complete statement + `paper_id`/`theorem_id`/
 ## Tools
 
 - `search_arxiv_theorems` (Matlas arXiv theorem search — verbatim statements)
+- `read_paper_source` (bounded primary-source extraction for arXiv LaTeX/HTML/PDF, remote URLs, or workspace-local PDFs)
 - `gm_search` (check whether a sibling already found/used this result)
-- Codex built-in web search (fallback when the theorem search is too weak)
-- local memory (`events`) for the search log — direct file write
+- `web_search` (backed by Codex web search by default; fallback when theorem search is too weak)
+- local memory (`local_memory/events.jsonl`) for the search log — direct file write
 
 ## Failure Logging
 

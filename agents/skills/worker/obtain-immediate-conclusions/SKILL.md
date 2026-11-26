@@ -22,7 +22,7 @@ Read from memory and current context:
 3. Split consequences into necessary conditions and candidate sufficient conditions.
 4. Mark each consequence with confidence and justification type.
 5. For every conclusion, explicitly decide whether it is likely fragile and should be stress-tested by counterexample.
-6. If a conclusion is fragile, record why it is fragile and indicate that `$construct-counterexamples` should be considered next.
+6. If a conclusion is fragile, record why it is fragile and indicate that `construct-counterexamples` should be considered next.
 
 ## Output Contract
 
@@ -54,8 +54,9 @@ Rules:
 
 - `gm_add` (publish the conclusion finding)
 - `gm_search` (recall related findings across the swarm)
-- `search_arxiv_theorems` for nontrivial consequences
-- Codex built-in web search for background definitions/terminology
+- `fact_search` and `fact_open` (check whether a consequence is already verified)
+- `search_arxiv_theorems` and `read_paper_source` for nontrivial consequences
+- `web_search` (backed by Codex web search by default) for background definitions/terminology
 
 ## Failure Logging
 

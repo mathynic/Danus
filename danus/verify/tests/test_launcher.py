@@ -130,8 +130,13 @@ def test_build_verifier_command_shape():
     ):
         command = launcher.build_verifier_command("RID", _STMT, _PROOF)
     assert command[0] == "/abs/pi"
-    assert command[1:7] == ["--mode", "json", "--print", "--no-session",
-                             "--approve", "--no-extensions"]
+    assert command[1:11] == [
+        "--mode", "json", "--print", "--no-session", "--approve",
+        "--no-context-files", "--no-skills", "--no-prompt-templates",
+        "--no-themes", "--no-extensions",
+    ]
+    assert "--append-system-prompt" in command
+    assert "--skill" in command
     assert command[command.index("--model") + 1] == "local-qwen/test"
     assert command[command.index("--thinking") + 1] == "low"
     assert command[command.index("--tools") + 1] == "read,search_arxiv_theorems,read_paper_source,web_search"
